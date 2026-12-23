@@ -1,0 +1,952 @@
+import { makeXlsx } from './xlsx.js';
+
+// Where a person's follow-up stands. Nobody picks one: it is worked out from what was recorded.
+const STATUS = {
+  new: 'Not contacted', waiting: 'Awaiting reply', missed: 'No answer', later: 'Call back',
+  coming: 'Coming', reconfirmed: 'Reconfirmed', not_coming: 'Not coming', attended: 'Attended',
+};
+const STATUS_ORDER = Object.keys(STATUS);
+const BAR_ORDER = ['attended', 'reconfirmed', 'coming', 'later', 'waiting', 'missed', 'not_coming', 'new'];
+const OPEN = ['new', 'waiting', 'missed', 'later'];
+// What can be recorded: label, icon, and the status it leads to.
+const KIND = {
+  message: ['Messaged', 'chat', 'waiting'], call_missed: ['Called, no answer', 'missed', 'missed'],
+  later: ['Will tell later', 'clock', 'later'], coming: ['Coming', 'check', 'coming'], reconfirmed: ['Reconfirmed', 'checks', 'reconfirmed'], not_coming: ['Not coming', 'close', 'not_coming'], attended: ['Attended', 'star', 'attended'],
+};
+const ANSWERS = ['later', 'coming', 'reconfirmed', 'not_coming', 'attended'];
+// A second confirmation can be recorded for people in these statuses.
+const SAID_YES = ['coming', 'reconfirmed'];
+const BLANK = { status: 'new', caller_id: null, follow_up_at: null };
+const TYPES = ['Member', 'Worker', 'Associate'];
+const PERSON_STATUSES = ['Active', 'Inactive', 'Abroad', 'Other state'];
+const app = document.getElementById('app');
+const $ = (sel, root = document) => root.querySelector(sel);
+const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
+const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+const showDate = (d) => (d ? new Date(d + 'T00:00:00').toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) : 'No date yet');
+const digits = (s) => String(s ?? '').replace(/\D/g, '');
+
+// Must match the desktop breakpoint in app.css.
+const desktop = matchMedia('(min-width: 1024px)');
+
+const ICONS = {
+  programs: '<path d="M4 6h16M4 12h9M4 18h6"/><path d="m14.5 17 2.3 2.3L21 14.5"/>',
+  phone: '<path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1 1 .4 1.9.7 2.8a2 2 0 0 1-.5 2.1L8.1 9.9a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.5 2.8.7a2 2 0 0 1 1.7 2z"/>',
+  chat: '<path d="M21 11.5a8.4 8.4 0 0 1-12.4 7.4L3 21l2.1-5.6A8.4 8.4 0 1 1 21 11.5z"/>',
+  people: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 4.8a3.5 3.5 0 0 1 0 6.4M18.5 14.6a6.5 6.5 0 0 1 3 5.4"/>',
+  overview: '<path d="M5 20v-8M12 20V4M19 20v-5"/>',
+  account: '<circle cx="12" cy="8" r="4"/><path d="M4.5 20.5a7.5 7.5 0 0 1 15 0"/>',
+  search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/>',
+  filter: '<path d="M4 7h16M7 12h10M10 17h4"/>',
+  close: '<path d="M6 6l12 12M18 6 6 18"/>',
+  back: '<path d="m14.5 6-6 6 6 6"/>',
+  next: '<path d="m9.5 6 6 6-6 6"/>',
+  more: '<path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="3"/>',
+  check: '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
+  checks: '<path d="m2 12.5 4.5 4.5L15 8M11.5 15.5 13 17l9.5-9.5"/>',
+  down: '<path d="m6 9 6 6 6-6"/>',
+  up: '<path d="m6 15 6-6 6 6"/>',
+  swap: '<path d="M7 4 3 8l4 4M3 8h14M17 12l4 4-4 4M21 16H7"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  star: '<path d="m12 3.5 2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.3-4.1 5.9-.9z"/>',
+};
+ICONS.missed = ICONS.phone + '<path d="m16 2 6 6M22 2l-6 6"/>';
+const icon = (name) => `<svg class="icon" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name]}</svg>`;
+
+let me = null;
+let people = [], tiers = [];
+
+// ---------- helpers ----------
+
+async function api(method, path, body) {
+  let res;
+  try {
+    res = await fetch('/api' + path, {
+      method, headers: body ? { 'Content-Type': 'application/json' } : {}, body: body && JSON.stringify(body),
+    });
+  } catch { throw new Error('No connection. Check your internet and try again.'); }
+  const data = await res.json().catch(() => ({}));
+  if (res.status === 401 && path !== '/login') { me = null; signIn(); }
+  if (!res.ok) throw Object.assign(new Error(data.error || 'Something went wrong.'), { status: res.status });
+  return data;
+}
+
+// A short message at the bottom, on top of any open dialog. It can carry one action, such as Undo.
+let toastTimer;
+function toast(msg, action, run) {
+  const el = $('#toast');
+  ($$('dialog[open]').at(-1) || document.body).append(el);
+  el.textContent = msg;
+  if (action) {
+    const b = el.appendChild(document.createElement('button'));
+    b.textContent = action;
+    b.onclick = () => { el.classList.remove('on'); run().catch((e) => toast(e.message)); };
+  }
+  el.classList.add('on');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove('on'), action ? 8000 : 3500);
+}
+
+const options = (values, selected, blank) =>
+  (blank === undefined ? '' : `<option value="">${esc(blank)}</option>`) +
+  values.map((v) => { const [val, label] = Array.isArray(v) ? v : [v, v]; return `<option value="${esc(val)}"${val === selected ? ' selected' : ''}>${esc(label)}</option>`; }).join('');
+
+const units = () => [...new Set(people.map((p) => p.unit))].sort();
+const tierMeaning = (c) => tiers.find((t) => t.code === c)?.meaning || 'No tier yet';
+// Tier T is someone usually away who is here until a date; after it the app moves them back to G.
+const HERE_FOR_NOW = 'T';
+const shortDate = (d) => new Date(d + 'T00:00:00').toLocaleDateString('en-IN', { day: 'numeric', month: 'short' });
+const hereUntil = (p) => (p.tier === HERE_FOR_NOW && p.available_until ? `here until ${shortDate(p.available_until)}` : '');
+// On desktop a row has no line under the name, so the date gets one of its own there.
+const untilLine = (p) => (hereUntil(p) ? `<small class="until">${esc(hereUntil(p).replace('h', 'H'))}</small>` : '');
+const tierText = (p) => (p.tier ? [tierMeaning(p.tier), hereUntil(p).slice(5)].filter(Boolean).join(' ') : '');
+const tierOrder = (c) => tiers.find((t) => t.code === c)?.sort_order ?? 99;
+const tierMark = (c) => `<span class="tier${c === 'S' || c === 'A' ? ' top' : ''}" title="${esc(tierMeaning(c))}">${esc(c || '–')}</span>`;
+const showPhone = (p) => String(p ?? '').replace(/^\+91(\d{5})(\d{5})$/, '+91 $1 $2');
+const plural = (n) => `${n} ${n === 1 ? 'person' : 'people'}`;
+const isLow = (p) => ['G', 'H'].includes(p.tier);
+// Sorting. cols maps a key to [label, compare, what each direction is called]; sort is { key, dir }, with no key for the usual order.
+const byText = (f) => (a, b) => { const x = f(a) || '', y = f(b) || ''; return !x - !y || x.localeCompare(y); };
+const tierCol = ['Tier', (a, b) => tierOrder(a.tier) - tierOrder(b.tier), ['S first', 'S last']];
+const sortBy = (cols, sort, usual) => (sort.key ? (a, b) => sort.dir * cols[sort.key][1](a, b) || usual(a, b) : usual);
+// A column heading that sorts: first click A to Z, second Z to A, third back to the usual order.
+const headCell = (cols, sort, key, label = cols[key][0]) => `<button class="sorter" data-sort="${key}" aria-pressed="${sort.key === key}" title="Sort by ${cols[key][0].toLowerCase()}">${label}${sort.key === key ? icon(sort.dir > 0 ? 'up' : 'down') : ''}</button>`;
+function tapSort(sort, key) {
+  if (sort.key !== key) Object.assign(sort, { key, dir: 1 });
+  else if (sort.dir > 0) sort.dir = -1;
+  else Object.assign(sort, { key: '', dir: 1 });
+}
+// The same choice for phones, where there are no column headings.
+function sortMenu(cols, sort, changed) {
+  return dialog(`${dialogHead('Sort by', 'Tap the same one again to reverse it.')}<div class="menu"></div><div class="step"><button class="btn primary" data-close>Done</button></div>`, (d) => {
+    const draw = () => {
+      $('.menu', d).innerHTML = `<button data-k="" aria-pressed="${!sort.key}"><span class="grow">Usual order</span>${sort.key ? '' : icon('check')}</button>` + Object.entries(cols).map(([k, [label]]) =>
+        `<button data-k="${k}" aria-pressed="${sort.key === k}"><span class="grow">${label}</span>${sort.key === k ? `<span class="muted small">${(cols[k][2] || ['A to Z', 'Z to A'])[sort.dir > 0 ? 0 : 1]}</span>${icon(sort.dir > 0 ? 'up' : 'down')}` : ''}</button>`).join('');
+    };
+    $('.menu', d).onclick = (e) => {
+      const b = e.target.closest('[data-k]');
+      if (!b) return;
+      if (!b.dataset.k) Object.assign(sort, { key: '', dir: 1 });
+      else if (sort.key === b.dataset.k) sort.dir = -sort.dir;
+      else Object.assign(sort, { key: b.dataset.k, dir: 1 });
+      draw(); changed();
+    };
+    draw();
+  });
+}
+const byTier = (a, b) => tierOrder(a.tier) - tierOrder(b.tier) || a.name.localeCompare(b.name);
+const matches = (p, q) => {
+  const s = q.trim().toLowerCase();
+  return !s || p.name.toLowerCase().includes(s) || (digits(s).length > 2 && digits(p.phone).includes(digits(s))) || String(p.id) === s;
+};
+
+async function loadPeople() { ({ people, tiers } = await api('GET', '/people')); }
+function keepPerson(row) {
+  people = [...people.filter((p) => p.id !== row.id), row].sort((a, b) => a.name.localeCompare(b.name));
+}
+
+function drawBars(root) {
+  $$('.bar i', root).forEach((i) => { i.style.flexGrow = i.dataset.n; });
+}
+
+function download(name, headers, rows) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(makeXlsx(name, headers, rows));
+  a.download = `${name.replace(/[^\p{L}\p{N} _-]/gu, '')} ${new Date().toISOString().slice(0, 10)}.xlsx`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+}
+
+// Opens a dialog; resolves when it closes. setup(dialog, close) wires it up.
+// kind 'side' is a full-height panel on desktop. Dialogs without a form also close on a tap outside.
+function dialog(html, setup, kind = '') {
+  return new Promise((resolve) => {
+    const d = document.createElement('dialog');
+    d.className = kind;
+    d.innerHTML = `<div class="sheet">${html}</div>`;
+    document.body.append(d);
+    let result, done = false;
+    // Runs once, straight away when the app closes it, or on the close event when the Esc key does.
+    const finish = () => {
+      if (done) return;
+      done = true;
+      if (d.contains($('#toast'))) document.body.append($('#toast'));
+      d.remove(); resolve(result);
+    };
+    const close = (r) => { result = r; d.close(); finish(); };
+    d.addEventListener('close', finish);
+    d.addEventListener('click', (e) => { if (e.target.closest('[data-close]') || (e.target === d && !$('form', d))) close(); });
+    setup?.(d, close);
+    d.showModal();
+  });
+}
+const dialogHead = (title, note = '') => `<header><div><h2>${esc(title)}</h2>${note ? `<p class="muted">${esc(note)}</p>` : ''}</div><button class="btn square" type="button" data-close aria-label="Close">${icon('close')}</button></header>`;
+const confirmDialog = (title, text, action) => dialog(
+  `<h2>${esc(title)}</h2><p>${esc(text)}</p><div class="actions"><button class="btn" data-close>Cancel</button><button class="btn danger" data-yes>${esc(action)}</button></div>`,
+  (d, close) => { $('[data-yes]', d).onclick = () => close(true); });
+
+// Runs a form's submit, showing errors in its .error line and blocking double taps.
+function onSubmit(form, fn) {
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const button = $('button.primary', form), error = $('.error', form);
+    button.disabled = true; error.textContent = '';
+    try { await fn(Object.fromEntries(new FormData(form))); }
+    catch (err) { error.textContent = err.message; }
+    finally { button.disabled = false; }
+  });
+}
+
+// ---------- sign in ----------
+
+function signIn() {
+  $$('dialog').forEach((d) => d.close());
+  app.innerHTML = `<div class="gate"><form>
+    <div><h1>New Mahe Cadres</h1><p class="muted">Log in to continue</p></div>
+    <label class="field">Phone number<input name="phone" type="tel" autocomplete="username" required></label>
+    <label class="field">Password<input name="password" type="password" autocomplete="current-password" required></label>
+    <p class="error" role="alert"></p><button class="btn primary">Log in</button>
+    <p class="small muted">Forgot your password? Ask an admin to set a new one.</p></form></div>`;
+  onSubmit($('form'), async (f) => { await api('POST', '/login', f); await start(); });
+}
+
+function setup() {
+  app.innerHTML = `<div class="gate"><form>
+    <div><h1>Set up the first admin</h1><p class="muted">This works once. Use a phone number that is already in the register.</p></div>
+    <label class="field">Setup code<input name="code" autocomplete="off" required></label>
+    <label class="field">Your phone number<input name="phone" type="tel" autocomplete="username" required></label>
+    <label class="field">Choose a password (at least 8 characters)<input name="password" type="password" minlength="8" autocomplete="new-password" required></label>
+    <p class="error" role="alert"></p><button class="btn primary">Create admin login</button></form></div>`;
+  onSubmit($('form'), async (f) => { await api('POST', '/setup', f); await start(); });
+}
+
+function account() {
+  dialog(`${dialogHead(me.name, me.is_admin ? 'Admin' : 'Caller')}
+    <form class="grid2"><label class="field wide">Current password<input name="current" type="password" autocomplete="current-password" required></label>
+    <label class="field wide">New password (at least 8 characters)<input name="password" type="password" minlength="8" autocomplete="new-password" required></label>
+    <p class="error wide" role="alert"></p><div class="actions wide"><button class="btn" type="button" data-out>Log out</button><button class="btn primary">Change password</button></div></form>`,
+  (d, close) => {
+    onSubmit($('form', d), async (f) => { await api('POST', '/password', f); close(); toast('Password changed'); });
+    $('[data-out]', d).onclick = async () => { try { await api('POST', '/logout', {}); } catch (e) { return toast(e.message); } close(); me = null; signIn(); };
+  });
+}
+
+// ---------- frame and routing ----------
+
+const NAV = [['programs', 'Programs', 'programs'], ['calls', 'My calls', 'phone'], ['people', 'People', 'people'], ['overview', 'Overview', 'overview']];
+
+function frame(current, html) {
+  const links = NAV.filter(([k]) => me.is_admin || k === 'calls').map(([k, label, i]) => `<a href="#/${k}"${k === current ? ' aria-current="page"' : ''}>${icon(i)}${label}</a>`).join('');
+  app.innerHTML = `<nav class="nav" aria-label="Main"><strong>New Mahe Cadres</strong>${links}<button data-account>${icon('account')}Account</button></nav><main>${html}</main>`;
+  $('[data-account]').onclick = account;
+}
+
+// Search box, filters (folded away on phones) and an optional row of status chips.
+// Every filter takes any number of choices and is kept as a Set; an empty Set shows everything.
+// defs maps a filter's key to [name, plural, () => [[value, label], ...]].
+const tools = (defs, chips = '') => `<div class="tools"><div class="searchline"><label class="search">${icon('search')}<input type="search" placeholder="Search name or phone" aria-label="Search name or phone" data-f="q"></label>
+    <button class="btn toggle" type="button" aria-expanded="false" data-toggle>${icon('filter')}<span>Filter</span><span class="count" hidden></span></button></div>
+    <div class="filters">${Object.keys(defs).map((k) => `<button class="btn pickf" type="button" data-pick="${k}" aria-haspopup="dialog"></button>`).join('')}<button class="link" type="button" data-reset hidden>Clear filters</button></div>${chips}</div>`;
+const commonFilters = () => ({
+  unit: ['Unit', 'units', () => units().map((u) => [u, u])],
+  type: ['Type', 'types', () => TYPES.map((t) => [t, t])],
+  tier: ['Tier', 'tiers', () => [...tiers.map((t) => [t.code, `${t.code} · ${t.meaning}`]), ['none', 'No tier']]],
+});
+const allows = (chosen, value) => !chosen.size || chosen.has(value);
+// Swaps what is chosen for everything that is not.
+function invert(chosen, values) {
+  const rest = values.filter((v) => !chosen.has(v));
+  chosen.clear();
+  rest.forEach((v) => chosen.add(v));
+}
+
+// A list to tick any number of choices in. Each tap applies straight away.
+function pickMany([name, , choices], chosen, changed) {
+  return dialog(`${dialogHead(name, 'Tick any number. With nothing ticked, everyone shows.')}<div class="picktools"><button class="link" data-invert>${icon('swap')}Invert</button><button class="link" data-none>Clear</button></div>
+    <div class="menu" role="group" aria-label="${name}"></div><div class="step"><button class="btn primary" data-close>Done</button></div>`, (d) => {
+    const draw = () => {
+      $('.menu', d).innerHTML = choices().map(([v, label]) => `<button data-v="${esc(v)}" aria-pressed="${chosen.has(v)}"><span class="box">${chosen.has(v) ? icon('check') : ''}</span><span class="grow">${esc(label)}</span></button>`).join('');
+    };
+    d.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-v], [data-invert], [data-none]');
+      if (!b) return;
+      if ('v' in b.dataset) chosen.has(b.dataset.v) ? chosen.delete(b.dataset.v) : chosen.add(b.dataset.v);
+      else if ('invert' in b.dataset) invert(chosen, choices().map(([v]) => v));
+      else chosen.clear();
+      draw(); changed();
+    });
+    draw();
+  });
+}
+
+// Returns a function that rewrites the filter buttons, for when their choices may have changed.
+function wireTools(f, defs, changed) {
+  const keys = Object.keys(defs);
+  const relabel = () => {
+    let active = 0;
+    for (const k of keys) {
+      const [, many, choices] = defs[k], all = choices(), left = all.filter(([v]) => !f[k].has(v));
+      for (const v of f[k]) if (!all.some(([o]) => o === v)) f[k].delete(v); // a choice that no longer exists
+      const on = f[k].size > 0 && left.length > 0;
+      const text = !on ? `All ${many}` : f[k].size === 1 ? all.find(([v]) => f[k].has(v))[1] : left.length === 1 ? `All but ${left[0][1]}` : `${f[k].size} ${many}`;
+      const b = $(`[data-pick=${k}]`);
+      b.innerHTML = `<span>${esc(text)}</span>${icon('down')}`;
+      b.classList.toggle('on', on);
+      active += on;
+    }
+    $('.toggle .count').textContent = active; $('.toggle .count').hidden = !active; $('[data-reset]').hidden = !keys.some((k) => f[k].size);
+  };
+  const update = () => { relabel(); changed(); };
+  $('[data-f=q]').oninput = (e) => { f.q = e.target.value; changed(); };
+  $('[data-toggle]').onclick = (e) => e.currentTarget.setAttribute('aria-expanded', $('.filters').classList.toggle('open'));
+  $('[data-reset]').onclick = () => { keys.forEach((k) => f[k].clear()); update(); };
+  $('.filters').onclick = (e) => { const b = e.target.closest('[data-pick]'); if (b) pickMany(defs[b.dataset.pick], f[b.dataset.pick], update); };
+  relabel();
+  return relabel;
+}
+
+const screens = { programs: programsScreen, program: programScreen, calls: callsScreen, people: peopleScreen, logins: loginsScreen, overview: overviewScreen };
+let visit = 0;
+
+async function go() {
+  if (!me) return;
+  $$('dialog').forEach((d) => d.close());
+  const [, name = '', id] = location.hash.split('/');
+  const screen = me.is_admin ? (Object.hasOwn(screens, name) ? name : 'programs') : 'calls';
+  const mine = ++visit;
+  if (!$('main')) frame(screen, '<p class="empty">Loading…</p>');
+  try { await screens[screen](Number(id), () => mine === visit); }
+  catch (e) { if (me && mine === visit) frame(screen, `<div class="empty"><p>${esc(e.message)}</p><p><button class="btn" id="retry">Try again</button></p></div>`), ($('#retry').onclick = go); }
+  if (mine === visit) window.scrollTo(0, 0);
+}
+
+async function start() {
+  const r = await api('GET', '/me');
+  me = r.user;
+  if (!me) return r.setup_needed ? setup() : signIn();
+  app.innerHTML = '';
+  await go();
+}
+
+// ---------- programs ----------
+
+async function programsScreen(_, current) {
+  const [programs] = await Promise.all([api('GET', '/programs'), loadPeople()]);
+  if (!current()) return;
+  const items = programs.map((g) => {
+    // People nobody has touched yet have no entry, so they are whoever is left over.
+    const counts = Object.fromEntries(STATUS_ORDER.map((s) => [s, g.counts[s] || 0]));
+    counts.new = people.length - STATUS_ORDER.slice(1).reduce((n, s) => n + counts[s], 0);
+    return `<a class="program" href="#/program/${g.id}"><div><h2>${esc(g.name)}</h2><p class="muted">${showDate(g.date)}</p></div>${bar(counts)}
+      <div class="breakdown">${STATUS_ORDER.filter((s) => counts[s]).map((s) => `<span class="k-${s}"><span class="dot"></span>${counts[s]} ${STATUS[s].toLowerCase()}</span>`).join('')}</div>
+      <div class="figures">${STATUS_ORDER.map((s) => `<div class="stat k-${s}"><b>${counts[s]}</b><span><span class="dot"></span>${STATUS[s]}</span></div>`).join('')}</div>
+      <p class="small muted">${g.assigned} of ${people.length} assigned to a caller</p></a>`;
+  }).join('');
+  frame('programs', `<div class="head"><h1>Programs</h1><button class="btn primary" id="new">New program</button></div>
+    ${items ? `<div class="programs">${items}</div>` : '<p class="empty">No programs yet. Create one and everyone in the register is ready to be called.</p>'}`);
+  drawBars(app);
+  $('#new').onclick = async () => { const p = await programForm(); if (p) location.hash = `#/program/${p.id}`; };
+}
+
+function programForm(p) {
+  return dialog(`${dialogHead(p ? 'Edit program' : 'New program')}<form class="grid2">
+    <label class="field wide">Name<input name="name" value="${esc(p?.name)}" required maxlength="200"></label>
+    <label class="field wide">Date<input name="date" type="date" value="${esc(p?.date)}"></label>
+    <p class="error wide" role="alert"></p>
+    <div class="actions wide">${p ? '<button class="btn danger" type="button" data-delete>Delete program</button>' : ''}<button class="btn primary">Save</button></div></form>`,
+  (d, close) => {
+    onSubmit($('form', d), async (f) => close(await api(p ? 'PUT' : 'POST', p ? `/programs/${p.id}` : '/programs', f)));
+    if (p) $('[data-delete]', d).onclick = async () => {
+      if (!(await confirmDialog(`Delete ${p.name}?`, 'Its callers and everything recorded for it will be deleted. This cannot be undone.', 'Delete program'))) return;
+      try { await api('DELETE', `/programs/${p.id}`); close({ deleted: true }); } catch (e) { toast(e.message); }
+    };
+  });
+}
+
+// A searchable list of people; resolves to a person id, or null for "Nobody".
+function pickPerson({ title, note, list, nobody }) {
+  return dialog(`${dialogHead(title, note)}<label class="search">${icon('search')}<input type="search" placeholder="Search name or phone" aria-label="Search name or phone"></label><div class="pick"></div>`, (d, close) => {
+    const draw = () => {
+      const q = $('input', d).value;
+      $('.pick', d).innerHTML = (nobody && !q ? `<button data-id="none"><span class="grow muted">${nobody}</span></button>` : '') + list.filter((p) => matches(p, q)).map((p) =>
+        `<button data-id="${p.id}"><span class="grow"><span class="name">${esc(p.name)}</span> <span class="muted small">${esc(p.unit)}</span></span>${p.can_login ? '<span class="muted small">Has login</span>' : ''}</button>`).join('');
+    };
+    draw();
+    $('input', d).oninput = draw;
+    $('.pick', d).onclick = (e) => { const b = e.target.closest('button'); if (b) close({ id: b.dataset.id === 'none' ? null : Number(b.dataset.id) }); };
+  });
+}
+const pickCaller = () => pickPerson({
+  title: 'Who will call?', note: 'They need a login to see their list in the app.', nobody: 'Nobody (clear)',
+  list: [...people].sort((a, b) => b.can_login - a.can_login || byTier(a, b)),
+});
+
+// ---------- follow-up: shared by the program page and a caller's list ----------
+
+const clock = (d) => d.toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' }).replace(':00', '');
+const dayStart = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate());
+function dayWord(d) {
+  const n = Math.round((dayStart(d) - dayStart(new Date())) / 864e5);
+  return ['Yesterday', 'Today', 'Tomorrow'][n + 1] || d.toLocaleDateString('en-IN', n > 0 && n < 7 ? { weekday: 'long' } : { day: 'numeric', month: 'short' });
+}
+const when = (iso) => { const d = new Date(iso); return `${dayWord(d)}, ${clock(d)}`; };
+function ago(iso) {
+  const min = Math.floor((Date.now() - new Date(iso)) / 60000);
+  return min < 1 ? 'Just now' : min < 60 ? `${min} min ago` : min < 1440 ? `${Math.floor(min / 60)} h ago` : dayWord(new Date(iso));
+}
+const isDue = (e) => e.status === 'later' && new Date(e.follow_up_at) <= Date.now();
+const tries = (events) => events.filter((v) => !ANSWERS.includes(v.kind)).length;
+const tally = (list) => ({ ...Object.fromEntries(STATUS_ORDER.map((s) => [s, list.filter((e) => e.status === s).length])), due: list.filter(isDue).length });
+
+// The line under a status: when to call back, or how long they have been quiet.
+function detail(e, events) {
+  if (e.status === 'later') return isDue(e) ? 'Due now' : when(e.follow_up_at);
+  if (!events.length || !['waiting', 'missed'].includes(e.status)) return '';
+  const n = tries(events), last = events.at(-1).at;
+  return [n > 1 && `${n} tries`, last ? ago(last) : 'From the Excel'].filter(Boolean).join(' · ');
+}
+const state = (e, events, tag = 'span') => {
+  const d = detail(e, events);
+  return `<${tag} class="state k-${e.status}${isDue(e) ? ' due' : ''}"${tag === 'button' ? ' data-open' : ''}><span class="dot"></span><span><b>${STATUS[e.status]}</b>${d ? `<small>${esc(d)}</small>` : ''}</span></${tag}>`;
+};
+// Everything tried so far as a row of small icons, oldest first.
+const trail = (events) => (events.length ? `<span class="trail" role="img" aria-label="${esc(events.map((v) => KIND[v.kind][0]).join(', then '))}">${events.length > 5 ? `<small>+${events.length - 5}</small>` : ''}${events.slice(-5).map((v) => `<span class="k-${KIND[v.kind][2]}" title="${esc(KIND[v.kind][0])}">${icon(KIND[v.kind][1])}</span>`).join('')}</span>` : '');
+const bar = (counts) => `<div class="bar" aria-hidden="true">${BAR_ORDER.filter((s) => counts[s]).map((s) => `<i class="k-${s}" data-n="${counts[s]}"></i>`).join('')}</div>`;
+// Status chips: tap any number of them. current is the Set of chosen statuses, which may also hold 'due'.
+const chips = (counts, total, current, hideEmpty) => `<button class="chip" data-s="" aria-pressed="${!current.size}">Everyone <b>${total}</b></button><button class="chip muted" data-s="invert">${icon('swap')}Invert</button>${
+  counts.due ? `<button class="chip k-later due" data-s="due" aria-pressed="${current.has('due')}"><span class="dot"></span>Due now <b>${counts.due}</b></button>` : ''}${
+  STATUS_ORDER.filter((s) => counts[s] || !hideEmpty).map((s) => `<button class="chip k-${s}" data-s="${s}" aria-pressed="${current.has(s)}"><span class="dot"></span>${STATUS[s]} <b>${counts[s]}</b></button>`).join('')}`;
+const inStatus = (e, wanted) => !wanted.size || wanted.has(e.status) || (wanted.has('due') && isDue(e));
+// What a tap on a chip does to the chosen statuses.
+function tapChip(chosen, key) {
+  if (!key) chosen.clear();
+  else if (key === 'invert') invert(chosen, STATUS_ORDER);
+  else chosen.has(key) ? chosen.delete(key) : chosen.add(key);
+}
+// Drops chosen statuses that have no chip any more, so nothing stays filtered out of sight.
+const prune = (chosen, counts, hideEmpty) => { for (const s of chosen) if (!counts[s] && (hideEmpty || s === 'due')) chosen.delete(s); };
+
+const contactButtons = (p) => p.phone
+  ? `<a class="btn" href="tel:${esc(p.phone)}" aria-label="Call ${esc(p.name)}">${icon('phone')}<span>Call</span></a><a class="btn" href="https://wa.me/${digits(p.phone)}" target="_blank" rel="noopener noreferrer" aria-label="WhatsApp ${esc(p.name)}">${icon('chat')}<span>WhatsApp</span></a>`
+  : '<span class="muted small">No phone number</span>';
+
+function callBackChoices() {
+  const now = new Date(), at = (days, hour) => { const d = dayStart(now); d.setDate(d.getDate() + days); d.setHours(hour); return d; };
+  return [['In 1 hour', new Date(now.getTime() + 3600e3)], ...(now.getHours() < 17 ? [['This evening', at(0, 18)]] : []), ['Tomorrow morning', at(1, 10)], ['Tomorrow evening', at(1, 18)]];
+}
+
+// The buttons that record what happened, one tap each. "Will tell later" first asks when to call back.
+// again adds the second confirmation, for people who have already said they are coming.
+function pad(status, attendance, withNote, again = SAID_YES.includes(status)) {
+  const key = (k, pressed) => `<button class="k-${KIND[k][2]}" data-k="${k}"${pressed ? ' aria-pressed="true"' : ''}>${icon(KIND[k][1])}<span>${KIND[k][0]}</span></button>`;
+  const local = (d) => new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+  const choices = callBackChoices();
+  return `<div class="pad">
+    <div><h3>I tried</h3><div class="keys">${key('message')}${key('call_missed')}</div></div>
+    <div><h3>They answered</h3><div class="keys">${['coming', 'later', 'not_coming'].map((k) => key(k, k === status)).join('')}</div></div>
+    ${again ? `<div><h3>Asked again, still coming</h3><div class="keys">${key('reconfirmed', status === 'reconfirmed')}</div></div>` : ''}
+    <div class="when" hidden><h3>Call back when?</h3><div class="keys">${choices.map(([label, d]) => `<button data-at="${d.toISOString()}"><span>${label}</span><small>${clock(d)}</small></button>`).join('')}</div>
+      <div class="other"><input type="datetime-local" aria-label="Another date and time" value="${local(choices.at(-2)[1])}"><button class="btn" data-other>Set</button></div></div>
+    ${attendance ? `<div><h3>On the day</h3><div class="keys">${key('attended', status === 'attended')}</div></div>` : ''}
+    ${withNote ? '<label class="field">Note for all of them (optional, type it first)<input class="note" maxlength="500"></label>' : ''}
+  </div>`;
+}
+// record({ kind, follow_up_at, note }) saves it; the pad stays locked until that settles.
+function wirePad(root, record) {
+  const el = $('.pad', root);
+  if (!el) return;
+  const send = async (kind, follow_up_at) => {
+    const buttons = $$('button', el);
+    buttons.forEach((b) => { b.disabled = true; });
+    try { await record({ kind, follow_up_at, note: $('.note', el)?.value }); }
+    catch (e) { toast(e.message); buttons.forEach((b) => { b.disabled = false; }); }
+  };
+  el.onclick = (e) => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    if (b.dataset.k === 'later') {
+      const choices = $('.when', el);
+      choices.hidden = !choices.hidden;
+      b.setAttribute('aria-expanded', !choices.hidden);
+      if (!choices.hidden) choices.scrollIntoView({ block: 'nearest' });
+    } else if (b.dataset.k) send(b.dataset.k);
+    else if (b.dataset.at) send('later', b.dataset.at);
+    else if ($('[type=datetime-local]', el).value) send('later', new Date($('[type=datetime-local]', el).value).toISOString());
+    else toast('Choose a date and time first.');
+  };
+}
+
+const logLine = (v, removable) => `<li class="k-${KIND[v.kind][2]}">${icon(KIND[v.kind][1])}<div><b>${KIND[v.kind][0]}</b>${v.follow_up_at ? ` · call back ${esc(when(v.follow_up_at))}` : ''}
+  ${v.note ? `<p>${esc(v.note)}</p>` : ''}<small>${esc([v.at ? when(v.at) : 'From the Excel', v.by_name].filter(Boolean).join(' · '))}</small>
+  ${removable ? `<span class="acts"><button class="link small" data-note="${v.id}">${v.note ? 'Edit note' : 'Add note'}</button><button class="link small" data-undo="${v.id}" aria-label="Remove: ${esc(KIND[v.kind][0])}">Remove</button></span>` : ''}</div></li>`;
+
+// Asks for the note on one entry; resolves to what was saved, or nothing if cancelled.
+const noteDialog = (program, v) => dialog(`${dialogHead('Note', KIND[v.kind][0])}<form class="grid2"><label class="field wide">Note<textarea name="note" maxlength="500">${esc(v.note)}</textarea></label>
+  <p class="error wide" role="alert"></p><div class="actions wide"><button class="btn primary">Save note</button></div></form>`,
+(d, close) => onSubmit($('form', d), async (f) => close(await api('POST', `/programs/${program}/note`, { event_id: v.id, note: f.note }))));
+
+// One person's follow-up: reach them, record what happened in one tap, and see everything so far.
+// queue is the list they were opened from, so Next carries on without going back to it.
+// ctx: program, person(id), entry(id), events(id), apply(saved), and for admins callerName, chooseCaller, details.
+function followSheet(ctx, queue, first) {
+  let pid = first;
+  if (!queue.includes(pid)) queue = [pid];
+  return dialog('', (d, close) => {
+    const sheet = $('.sheet', d);
+    const send = async (path, body) => { ctx.apply(await api('POST', `/programs/${ctx.program}/${path}`, body)); render(); };
+    function render() {
+      const p = ctx.person(pid);
+      if (!p) return close();
+      const e = ctx.entry(pid), events = ctx.events(pid), i = queue.indexOf(pid), next = ctx.person(queue[i + 1]);
+      const closed = !me.is_admin && e.status === 'attended';
+      sheet.innerHTML = `<header><div><h2>${esc(p.name)}</h2><p class="muted">${esc([p.unit, p.type, tierText(p)].filter(Boolean).join(' · '))}</p></div>
+          <button class="btn square" type="button" data-close aria-label="Close">${icon('close')}</button></header>
+        <div class="pair">${contactButtons(p)}</div>
+        <div class="now">${state(e, events)}${trail(events)}</div>
+        ${closed ? '<p class="muted">Attendance is marked, so this can no longer be changed here.</p>' : pad(e.status, me.is_admin)}
+        <section><h3>So far</h3>${events.length ? `<ul class="log">${[...events].reverse().map((v) => logLine(v, !closed && (me.is_admin || v.by_id === me.id))).join('')}</ul>` : '<p class="muted">Nothing yet. Tap what happened and it is added here.</p>'}</section>
+        ${ctx.details ? `<div class="menu">${ctx.chooseCaller ? `<button data-do="chooseCaller"><span class="grow">Caller</span><span class="muted">${esc(ctx.callerName(pid) || 'Not assigned')}</span>${icon('next')}</button>` : ''}
+          <button data-do="details"><span class="grow">Details and login</span>${icon('next')}</button></div>` : ''}
+        ${queue.length > 1 ? `<div class="step"><button class="btn square" data-go="-1" aria-label="Previous person"${i ? '' : ' disabled'}>${icon('back')}</button><span class="muted small num">${i + 1} of ${queue.length}</span>
+          <button class="btn primary" data-go="1">${next ? `<span>Next: ${esc(next.name)}</span>${icon('next')}` : 'Done'}</button></div>` : ''}`;
+      wirePad(sheet, async (body) => { await send('log', { person_ids: [pid], ...body }); $('[data-go="1"]', sheet)?.focus(); });
+    }
+    sheet.addEventListener('click', async (e) => {
+      const b = e.target.closest('[data-go], [data-undo], [data-note], [data-do]');
+      if (!b) return;
+      try {
+        if (b.dataset.go) {
+          pid = queue[queue.indexOf(pid) + Number(b.dataset.go)];
+          if (pid === undefined) return close();
+          render(); d.scrollTo(0, 0);
+        } else if (b.dataset.undo) { b.disabled = true; await send('undo', { event_ids: [Number(b.dataset.undo)] }); }
+        else if (b.dataset.note) {
+          const saved = await noteDialog(ctx.program, ctx.events(pid).find((v) => v.id === Number(b.dataset.note)));
+          if (saved) { ctx.apply(saved); render(); }
+        } else { await ctx[b.dataset.do](pid); render(); }
+      } catch (err) { toast(err.message); b.disabled = false; }
+    });
+    render();
+  }, 'side');
+}
+
+async function programScreen(id, current) {
+  const [program] = await Promise.all([api('GET', `/programs/${id}`), loadPeople()]);
+  if (!current()) return;
+  const entries = new Map(), events = new Map();
+  const nameOf = (pid) => people.find((p) => p.id === pid)?.name;
+  const ctx = {
+    program: id,
+    person: (pid) => people.find((p) => p.id === pid),
+    entry: (pid) => entries.get(pid) || BLANK,
+    events: (pid) => events.get(pid) || [],
+    apply(saved) {
+      for (const e of saved.entries) { entries.set(e.person_id, e); events.set(e.person_id, []); }
+      for (const v of saved.events) events.get(v.person_id)?.push(v);
+    },
+    callerName: (pid) => nameOf(ctx.entry(pid).caller_id),
+    chooseCaller: (pid) => chooseCaller([pid]),
+    details: (pid) => personForm(ctx.person(pid)),
+  };
+  ctx.apply(program);
+  const chosen = new Set();
+  const f = { q: '', status: new Set(), unit: new Set(), type: new Set(), tier: new Set(), caller: new Set() };
+  const defs = { ...commonFilters(), caller: ['Caller', 'callers', () => callerOptions()] };
+
+  const callerOptions = () => {
+    const ids = [...new Set([...entries.values()].map((e) => e.caller_id).filter(Boolean))];
+    return [['none', 'Not assigned'], ...ids.map((i) => [String(i), nameOf(i)]).sort((a, b) => a[1].localeCompare(b[1]))];
+  };
+  frame('programs', `<div><a class="back" href="#/programs">${icon('back')}Programs</a><div class="head"><div><h1>${esc(program.name)}</h1><p class="muted">${showDate(program.date)}</p></div>
+      <button class="btn square" id="more" aria-label="More">${icon('more')}</button></div></div>
+    <div id="bar"></div>
+    ${tools(defs, '<div class="chips" id="counts" role="group" aria-label="Filter by status"></div>')}
+    <div class="listhead"><label class="check"><input class="tick" type="checkbox" id="all" aria-label="Select everyone shown"><span id="shown"></span></label><span class="side"><button class="link" id="sort">Sort</button><button class="link" id="select">Select</button></span></div>
+    <div class="follow"><div class="thead" id="thead"></div><div class="list" id="list"></div></div><div id="bulk"></div>`);
+  const setSelecting = (on) => {
+    $('.listhead').classList.toggle('selecting', on); $('#list').classList.toggle('selecting', on);
+    $('#select').textContent = on ? 'Done' : 'Select';
+    if (!on) chosen.clear();
+  };
+
+  const inFilter = (p, skipStatus) => {
+    const e = ctx.entry(p.id);
+    return matches(p, f.q) && allows(f.unit, p.unit) && allows(f.type, p.type)
+      && allows(f.tier, p.tier || 'none') && allows(f.caller, String(e.caller_id ?? 'none'))
+      && (skipStatus || inStatus(e, f.status));
+  };
+  // Call-backs in the order they fall due, people who have not answered by who has waited longest.
+  const lastAt = (p) => ctx.events(p.id).at(-1)?.at || '';
+  const only = (...statuses) => f.status.size > 0 && [...f.status].every((s) => statuses.includes(s));
+  const order = () => (only('later', 'due') ? (a, b) => ctx.entry(a.id).follow_up_at.localeCompare(ctx.entry(b.id).follow_up_at)
+    : only('waiting', 'missed') ? (a, b) => lastAt(a).localeCompare(lastAt(b)) || byTier(a, b) : byTier);
+  const sort = { key: '', dir: 1 };
+  const place = (p) => STATUS_ORDER.indexOf(ctx.entry(p.id).status);
+  const cols = {
+    tier: tierCol, name: ['Name', byText((p) => p.name)], unit: ['Unit', byText((p) => p.unit)],
+    caller: ['Caller', byText((p) => ctx.callerName(p.id))],
+    last: ['Last contact', (a, b) => lastAt(b).localeCompare(lastAt(a)), ['Newest first', 'Oldest first']],
+    status: ['Status', (a, b) => place(a) - place(b) || (ctx.entry(a.id).follow_up_at || '').localeCompare(ctx.entry(b.id).follow_up_at || ''), ['Not contacted first', 'Attended first']],
+  };
+  const visible = () => people.filter((p) => inFilter(p)).sort(sortBy(cols, sort, order()));
+  const drawHead = () => {
+    const h = (k, label) => headCell(cols, sort, k, label);
+    $('#thead').innerHTML = `<span></span><span>${h('tier')}</span><span>${h('name')}</span><span>${h('unit')}</span><span class="xl">Phone</span><span class="inset">${h('caller')}</span><span class="xxl">${h('last', 'So far')}</span><span class="inset">${h('status')}</span>`;
+    $('#sort').classList.toggle('on', !!sort.key);
+  };
+  const resort = () => { drawHead(); draw(); };
+
+  function drawCounts() {
+    const pool = people.filter((p) => inFilter(p, true));
+    const counts = tally(pool.map((p) => ctx.entry(p.id)));
+    prune(f.status, counts);
+    $('#bar').innerHTML = bar(counts);
+    drawBars($('#bar'));
+    $('#counts').innerHTML = chips(counts, pool.length, f.status);
+    relabel();
+  }
+  function drawBulk() {
+    $('#bulk').className = chosen.size ? 'bulk' : '';
+    $('#bulk').innerHTML = chosen.size ? `<strong>${chosen.size} selected</strong><button class="link" data-clear>Clear</button>
+      <button class="btn" data-assign>Assign caller</button><button class="btn primary" data-record>Record</button>` : '';
+  }
+  function draw() {
+    drawCounts();
+    const list = visible();
+    $('#shown').textContent = plural(list.length);
+    $('#all').checked = list.length > 0 && list.every((p) => chosen.has(p.id));
+    $('#list').innerHTML = list.map((p) => {
+      const e = ctx.entry(p.id), caller = e.caller_id ? nameOf(e.caller_id) : '';
+      return `<div class="row${isLow(p) ? ' low' : ''}" data-id="${p.id}"><input class="tick" type="checkbox" aria-label="Select ${esc(p.name)}"${chosen.has(p.id) ? ' checked' : ''}>
+        ${tierMark(p.tier)}<button class="who" data-open><span class="name">${esc(p.name)}</span><small class="sub">${esc([p.unit, caller, hereUntil(p)].filter(Boolean).join(' · '))}</small>${untilLine(p)}</button>
+        <span class="col">${esc(p.unit)}</span><span class="col xl num">${esc(showPhone(p.phone))}</span>
+        <button class="btn col" data-caller aria-label="Caller for ${esc(p.name)}: ${esc(caller || 'not assigned')}">${caller ? esc(caller) : '<span class="muted">Assign</span>'}</button>
+        <span class="col xxl">${trail(ctx.events(p.id))}</span>${state(e, ctx.events(p.id), 'button')}</div>`;
+    }).join('') || '<p class="empty">Nobody matches these filters.</p>';
+    drawBulk();
+  }
+  async function chooseCaller(ids) {
+    const c = await pickCaller();
+    if (!c) return;
+    try {
+      await api('PUT', `/programs/${id}/entries`, { person_ids: ids, caller_id: c.id });
+      for (const pid of ids) entries.set(pid, { ...ctx.entry(pid), person_id: pid, caller_id: c.id });
+      if (ids.length > 1 || chosen.size) { setSelecting(false); toast(`Updated ${plural(ids.length)}`); }
+    } catch (e) { toast(e.message); }
+    if (current()) draw();
+  }
+  // The same entry for many people at once, such as a message sent to everyone.
+  async function recordFor(ids) {
+    const done = await dialog(`${dialogHead(`Record for ${plural(ids.length)}`, 'It is added to the history of each of them.')}${pad('', true, true, ids.every((pid) => SAID_YES.includes(ctx.entry(pid).status)))}`,
+      (d, close) => wirePad(d, async (body) => close({ kind: body.kind, saved: await api('POST', `/programs/${id}/log`, { person_ids: ids, ...body }) })));
+    if (!done || !current()) return;
+    ctx.apply(done.saved); setSelecting(false); draw();
+    toast(`${KIND[done.kind][0]}: recorded for ${plural(ids.length)}`, 'Undo', async () => {
+      ctx.apply(await api('POST', `/programs/${id}/undo`, { event_ids: done.saved.event_ids }));
+      if (current()) draw();
+      toast('Removed again');
+    });
+  }
+
+  const relabel = wireTools(f, defs, () => { chosen.clear(); draw(); });
+  $('#thead').onclick = (e) => { const b = e.target.closest('[data-sort]'); if (b) { tapSort(sort, b.dataset.sort); resort(); } };
+  $('#sort').onclick = () => sortMenu(cols, sort, resort);
+  drawHead();
+  $('#counts').onclick = (e) => { const b = e.target.closest('[data-s]'); if (b) { tapChip(f.status, b.dataset.s); chosen.clear(); draw(); } };
+  $('#all').onchange = (e) => { visible().forEach((p) => (e.target.checked ? chosen.add(p.id) : chosen.delete(p.id))); draw(); };
+  $('#list').onchange = (e) => {
+    const pid = Number(e.target.closest('.row').dataset.id);
+    e.target.checked ? chosen.add(pid) : chosen.delete(pid);
+    $('#all').checked = visible().every((p) => chosen.has(p.id));
+    drawBulk();
+  };
+  $('#list').onclick = async (e) => {
+    const row = e.target.closest('.row');
+    if (!row) return;
+    const pid = Number(row.dataset.id);
+    if (e.target.closest('[data-caller]')) return chooseCaller([pid]);
+    if (!e.target.closest('[data-open]')) return;
+    if (!desktop.matches && $('#list').classList.contains('selecting')) return $('.tick', row).click();
+    await followSheet(ctx, visible().map((p) => p.id), pid);
+    if (current()) draw();
+  };
+  $('#select').onclick = () => { setSelecting(!$('#list').classList.contains('selecting')); draw(); };
+  $('#bulk').onclick = (e) => {
+    if (e.target.closest('[data-clear]')) { setSelecting(false); draw(); }
+    if (e.target.closest('[data-assign]')) chooseCaller([...chosen]);
+    if (e.target.closest('[data-record]')) recordFor([...chosen]);
+  };
+  $('#more').onclick = async () => {
+    const todo = await dialog(`${dialogHead(program.name)}<div class="menu"><button data-do="edit"><span class="grow">Edit name or date</span>${icon('next')}</button><button data-do="export"><span class="grow">Download Excel</span><span class="muted">${plural(visible().length)}</span></button></div>`,
+      (d, close) => { $$('[data-do]', d).forEach((b) => { b.onclick = () => close(b.dataset.do); }); });
+    if (todo === 'export') exportExcel();
+    if (todo === 'edit') { const r = await programForm(program); if (r) r.deleted ? (location.hash = '#/programs') : go(); }
+  };
+  const stamp = (iso) => (iso ? new Date(iso).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' }) : '');
+  const exportExcel = () => download(program.name, ['SL', 'Name', 'Phone Number', 'Unit', 'Type', 'Tier', 'Tier Meaning', 'Assigned To', 'Status', 'Call Back', 'Tries', 'Last Update', 'Last Note'],
+    visible().map((p) => {
+      const e = ctx.entry(p.id), log = ctx.events(p.id);
+      return [p.id, p.name, p.phone, p.unit, p.type, p.tier, p.tier && tierMeaning(p.tier), nameOf(e.caller_id), STATUS[e.status], stamp(e.follow_up_at), tries(log), stamp(log.at(-1)?.at), log.findLast((v) => v.note)?.note];
+    }));
+  draw();
+}
+
+// ---------- a caller's list ----------
+
+// A list as plain text for pasting into a chat: the title, then each status with its names under it.
+const TEXT_ORDER = ['attended', 'reconfirmed', 'coming', 'not_coming', 'later', 'waiting', 'missed', 'new'];
+function statusText(title, rows) {
+  const line = (r) => r.name + (r.status === 'later' && r.follow_up_at ? ` (${when(r.follow_up_at)})` : '');
+  return [title, ...TEXT_ORDER.map((s) => [s, rows.filter((r) => r.status === s)]).filter(([, list]) => list.length)
+    .map(([s, list]) => `${STATUS[s]}:\n${list.map(line).join('\n')}`)].join('\n\n');
+}
+function textDialog(text) {
+  return dialog(`${dialogHead('Export as text', navigator.share ? 'Copy it, or share it straight to a chat.' : 'Copy it and paste it into a chat.')}<textarea class="export" readonly aria-label="The list as text" rows="14">${esc(text)}</textarea>
+    <div class="step">${navigator.share ? '<button class="btn" data-share>Share</button>' : ''}<button class="btn primary" data-copy>Copy</button></div>`, (d) => {
+    $('[data-copy]', d).onclick = async () => {
+      const box = $('textarea', d);
+      // The older way still works where the browser will not hand over the clipboard.
+      const copied = await navigator.clipboard.writeText(text).then(() => true, () => { box.select(); return document.execCommand('copy'); });
+      toast(copied ? 'Copied' : 'Could not copy. The text is selected, so copy it from here.');
+    };
+    if (navigator.share) $('[data-share]', d).onclick = () => navigator.share({ text }).catch(() => {});
+  });
+}
+
+async function callsScreen(_, current) {
+  const { rows, events: all } = await api('GET', '/my-calls');
+  if (!current()) return;
+  const groups = Map.groupBy(rows, (r) => r.program_id);
+  frame('calls', `<div class="head"><h1>My calls</h1></div>${[...groups].map(([pid, list]) => `<section data-program="${pid}"><div class="callhead"><div><h2>${esc(list[0].program)}</h2>
+    <p class="muted">${showDate(list[0].date)} · <span data-left></span></p></div><span class="side"><button class="link sortlink" data-sorting>Sort</button><button class="link" data-text>Export</button></span></div><div data-bar></div><div class="chips" role="group" aria-label="Filter by status"></div><div class="list"></div></section>`).join('')
+    || '<p class="empty">Nobody is assigned to you yet. When an admin gives you people to call, they show up here.</p>'}`);
+  for (const [pid, list] of groups) {
+    const section = $(`[data-program="${pid}"]`), byId = new Map(list.map((r) => [r.id, r])), events = new Map(list.map((r) => [r.id, []]));
+    for (const v of all) if (v.program_id === pid) events.get(v.person_id)?.push(v);
+    const ctx = {
+      program: pid, person: (id) => byId.get(id), entry: (id) => byId.get(id), events: (id) => events.get(id),
+      apply(saved) {
+        for (const e of saved.entries) { Object.assign(byId.get(e.person_id), { status: e.status, follow_up_at: e.follow_up_at }); events.set(e.person_id, []); }
+        for (const v of saved.events) events.get(v.person_id)?.push(v);
+      },
+    };
+    // Admins can open and edit the person's details from here too. The register is only loaded when first needed.
+    if (me.is_admin) ctx.details = async (id) => {
+      if (!people.length) await loadPeople();
+      if (!(await personForm(people.find((p) => p.id === id)))) return;
+      const now = people.find((p) => p.id === id), row = byId.get(id);
+      if (now) return Object.assign(row, { name: now.name, phone: now.phone, unit: now.unit, type: now.type });
+      byId.delete(id);
+      for (const rows of [list, usual]) rows.splice(rows.indexOf(row), 1);
+    };
+    // Whoever needs a call first: call-backs that are due, then people not reached yet.
+    // Sorted once, so nobody jumps away while being updated.
+    const rank = (r) => (isDue(r) ? 0 : 1 + ['new', 'missed', 'waiting', 'later', 'coming', 'reconfirmed', 'not_coming', 'attended'].indexOf(r.status));
+    list.sort((a, b) => rank(a) - rank(b));
+    // A chosen sort is also applied once, when it is chosen.
+    const usual = [...list], sort = { key: '', dir: 1 };
+    const lastAt = (r) => events.get(r.id).at(-1)?.at || '';
+    const cols = {
+      name: ['Name', byText((r) => r.name)], unit: ['Unit', byText((r) => r.unit)],
+      last: ['Last contact', (a, b) => lastAt(b).localeCompare(lastAt(a)), ['Newest first', 'Oldest first']],
+      status: ['Status', (a, b) => STATUS_ORDER.indexOf(a.status) - STATUS_ORDER.indexOf(b.status) || (a.follow_up_at || '').localeCompare(b.follow_up_at || ''), ['Not contacted first', 'Attended first']],
+    };
+    const resort = () => {
+      list.sort(sortBy(cols, sort, (a, b) => usual.indexOf(a) - usual.indexOf(b)));
+      $('[data-sorting]', section).classList.toggle('on', !!sort.key);
+      draw();
+    };
+    const only = new Set();
+    const shown = () => list.filter((r) => inStatus(r, only));
+    const draw = () => {
+      const counts = tally(list), left = list.filter((r) => OPEN.includes(r.status)).length;
+      prune(only, counts, true);
+      $('[data-left]', section).textContent = left ? `${left} of ${list.length} to follow up` : `All ${list.length} answered`;
+      $('[data-bar]', section).innerHTML = bar(counts);
+      drawBars(section);
+      $('.chips', section).innerHTML = chips(counts, list.length, only, true);
+      $('.list', section).innerHTML = shown().map((r) => `<div class="call" data-id="${r.id}"><button class="who" data-open><span><span class="name">${esc(r.name)}</span><small>${esc(r.unit)} · ${esc(r.type)}</small></span>${state(r, events.get(r.id))}</button>
+        <div class="phone num muted">${esc(showPhone(r.phone))}</div><div class="reach">${contactButtons(r)}</div></div>`).join('');
+    };
+    draw();
+    section.onclick = async (e) => {
+      const chip = e.target.closest('[data-s]'), card = e.target.closest('.call');
+      if (chip) { tapChip(only, chip.dataset.s); return draw(); }
+      if (e.target.closest('[data-sorting]')) return sortMenu(cols, sort, resort);
+      if (e.target.closest('[data-text]')) return textDialog(statusText(list[0].program, shown()));
+      // Calling or messaging also opens their sheet, ready to record how it went.
+      if (!card || !e.target.closest('[data-open], .reach a')) return;
+      await followSheet(ctx, shown().map((r) => r.id), Number(card.dataset.id));
+      if (current()) draw();
+    };
+  }
+}
+
+// ---------- people ----------
+
+async function peopleScreen(_, current) {
+  await loadPeople();
+  if (!current()) return;
+  const f = { q: '', unit: new Set(), type: new Set(), tier: new Set(), status: new Set() };
+  const defs = { ...commonFilters(), status: ['Status', 'statuses', () => [...PERSON_STATUSES.map((v) => [v, v]), ['none', 'Status blank']]] };
+  frame('people', `<div class="head"><h1>People</h1><button class="btn primary" id="add">Add person</button></div><nav class="switch" aria-label="People"><a href="#/people" aria-current="page">Everyone</a><a href="#/logins">Logins</a></nav>
+    ${tools(defs)}
+    <div class="listhead"><span id="shown"></span><span class="side"><button class="link" id="sort">Sort</button><button class="link" id="export">Download Excel</button></span></div>
+    <div class="register"><div class="thead" id="thead"></div><div class="list" id="list"></div></div>`);
+  const visible = () => people.filter((p) => matches(p, f.q) && allows(f.unit, p.unit) && allows(f.type, p.type)
+    && allows(f.tier, p.tier || 'none') && allows(f.status, p.status || 'none')).sort(sortBy(cols, sort, byTier));
+  const sort = { key: '', dir: 1 };
+  const loginOf = (p) => (p.is_admin ? 'Admin' : p.can_login ? 'Caller' : '');
+  const cols = {
+    tier: tierCol, name: ['Name', byText((p) => p.name)], unit: ['Unit', byText((p) => p.unit)], type: ['Type', byText((p) => p.type)],
+    status: ['Status', byText((p) => p.status)], location: ['Location', byText((p) => p.location)],
+    blood: ['Blood group', byText((p) => p.blood_group)], login: ['Login', byText(loginOf)],
+  };
+  const drawHead = () => {
+    const h = (k, label) => headCell(cols, sort, k, label);
+    $('#thead').innerHTML = `<span>${h('tier')}</span><span>${h('name')}</span><span>${h('unit')}</span><span>${h('type')}</span><span>Phone</span><span>${h('status')}</span><span class="xl">${h('location')}</span><span class="xl">${h('blood', 'Blood')}</span><span class="xl">${h('login')}</span>`;
+    $('#sort').classList.toggle('on', !!sort.key);
+  };
+  const draw = () => {
+    const list = visible();
+    $('#shown').textContent = list.length === people.length ? plural(list.length) : `${list.length} of ${plural(people.length)}`;
+    $('#list').innerHTML = list.map((p) => {
+      const login = p.is_admin ? 'Admin' : p.can_login ? 'Caller' : '';
+      return `<div class="row${isLow(p) ? ' low' : ''}" data-id="${p.id}">${tierMark(p.tier)}
+      <button class="who" data-open><span class="name">${esc(p.name)}</span><small class="sub">${esc([p.unit, p.type, hereUntil(p)].filter(Boolean).join(' · '))}</small>${untilLine(p)}</button>
+      <span class="tag">${esc(p.status && p.status !== 'Active' ? p.status : login)}</span>
+      ${[p.unit, p.type].map((v) => `<span class="col">${esc(v)}</span>`).join('')}<span class="col num">${esc(showPhone(p.phone))}</span><span class="col">${esc(p.status)}</span>${[p.location, p.blood_group, login].map((v) => `<span class="col xl">${esc(v)}</span>`).join('')}</div>`;
+    }).join('') || '<p class="empty">Nobody matches these filters.</p>';
+  };
+  wireTools(f, defs, draw);
+  const resort = () => { drawHead(); draw(); };
+  $('#thead').onclick = (e) => { const b = e.target.closest('[data-sort]'); if (b) { tapSort(sort, b.dataset.sort); resort(); } };
+  $('#sort').onclick = () => sortMenu(cols, sort, resort);
+  drawHead();
+  $('#list').onclick = async (e) => {
+    if (e.target.closest('[data-open]') && (await personForm(people.find((p) => p.id === Number(e.target.closest('.row').dataset.id))))) draw();
+  };
+  $('#add').onclick = async () => { if (await personForm()) draw(); };
+  $('#export').onclick = () => download('Cadres', ['SL', 'Name', 'Phone Number', 'Unit', 'Type', 'Blood Group', 'To Be Member', 'Tier', 'Status', 'Location', 'Notes', 'Here until'],
+    visible().map((p) => [p.id, p.name, p.phone, p.unit, p.type, p.blood_group, p.to_be_member, p.tier, p.status, p.location, p.notes, p.available_until]));
+  draw();
+}
+
+// Resolves true if anything changed.
+async function personForm(p) {
+  let changed = false;
+  await dialog(`${dialogHead(p ? p.name : 'Add person', p ? `SL ${p.id}` : '')}
+    ${p ? `<div class="pair">${contactButtons(p)}</div>` : ''}
+    <form class="grid2" id="details">
+      <label class="field wide">Name<input name="name" value="${esc(p?.name)}" required maxlength="200"></label>
+      <label class="field">Phone number<input name="phone" type="tel" value="${esc(p?.phone)}"></label>
+      <label class="field">Unit<input name="unit" list="units" value="${esc(p?.unit)}" required autocomplete="off"></label><datalist id="units">${options(units())}</datalist>
+      <label class="field">Type<select name="type" required>${options(TYPES, p?.type, p ? undefined : 'Choose…')}</select></label>
+      <label class="field">Tier<select name="tier">${options(tiers.map((t) => [t.code, `${t.code} · ${t.meaning}`]), p?.tier, 'No tier yet')}</select></label>
+      <label class="field" data-until hidden>Here until<input name="available_until" type="date" value="${esc(p?.available_until)}"></label>
+      <label class="field">Status<select name="status">${options(PERSON_STATUSES, p ? p.status : 'Active', 'Blank')}</select></label>
+      <label class="field">To be member<select name="to_be_member">${options(['Yes', 'No'], p?.to_be_member, 'Not marked')}</select></label>
+      <label class="field">Blood group<select name="blood_group">${options([...new Set(['A+', 'A-', 'B+', 'B-', 'O+', 'O-', 'AB+', 'AB-', ...(p?.blood_group ? [p.blood_group] : [])])], p?.blood_group, 'Not known')}</select></label>
+      <label class="field">Location<input name="location" value="${esc(p?.location)}" maxlength="200"></label>
+      <label class="field wide">Notes (only admins see these)<textarea name="notes" maxlength="2000">${esc(p?.notes)}</textarea></label>
+      <p class="error wide" role="alert"></p>
+      <div class="actions wide">${p && p.id !== me.id ? '<button class="btn danger" type="button" data-delete>Delete</button>' : ''}<button class="btn primary">${p ? 'Save details' : 'Add person'}</button></div>
+    </form>
+    ${p ? `<hr>${loginFields(p)}<hr><section><h2>Programs</h2><div id="history">Loading…</div></section>` : ''}`,
+  (d, close) => {
+    const tier = $('[name=tier]', d), until = $('[data-until]', d);
+    const showUntil = () => { until.hidden = tier.value !== HERE_FOR_NOW; $('input', until).required = !until.hidden; };
+    tier.onchange = showUntil; showUntil();
+    onSubmit($('#details', d), async (f) => {
+      const send = (extra) => api(p ? 'PUT' : 'POST', p ? `/people/${p.id}` : '/people', { ...f, ...extra });
+      let row;
+      try { row = await send(); } catch (e) {
+        if (e.status !== 409 || p?.can_login || !(await confirmDialog('Same phone number', `${e.message} Save anyway?`, 'Save anyway'))) throw e;
+        row = await send({ allow_duplicate: true });
+      }
+      keepPerson(row); changed = true; close();
+      toast(p ? 'Saved' : `${row.name} added with SL ${row.id}`);
+    });
+    if (!p) return;
+    wireLogin(d, p, () => { changed = true; close(); });
+    if (p.id !== me.id) $('[data-delete]', d).onclick = async () => {
+      if (!(await confirmDialog(`Delete ${p.name}?`, 'Their details, login and history in every program will be deleted. This cannot be undone.', 'Delete person'))) return;
+      try { await api('DELETE', `/people/${p.id}`); people = people.filter((x) => x.id !== p.id); changed = true; close(); toast('Deleted'); } catch (e) { toast(e.message); }
+    };
+    api('GET', `/people/${p.id}/history`).then((rows) => {
+      $('#history', d).innerHTML = rows.map((r) => `<div class="history"><span><span class="name">${esc(r.name)}</span><br><span class="muted small">${showDate(r.date)}${r.caller ? ' · Caller: ' + esc(r.caller) : ''}</span></span>${state(r, [])}</div>`).join('') || 'No programs yet.';
+    }).catch((e) => { $('#history', d).textContent = e.message; });
+  }, 'side');
+  return changed;
+}
+
+// ---------- logins ----------
+
+const loginFields = (p) => `<form class="grid2" id="access"><h2 class="wide">Login</h2>
+  <label class="check"><input type="checkbox" name="can_login"${p.can_login ? ' checked' : ''}${p.id === me.id ? ' disabled' : ''}>Can log in</label>
+  <label class="check"><input type="checkbox" name="is_admin"${p.is_admin ? ' checked' : ''}${p.id === me.id ? ' disabled' : ''}>Admin (sees and edits everything)</label>
+  <label class="field wide">${p.can_login && !p.new_login ? 'New password (leave empty to keep the current one)' : 'Starting password (at least 8 characters)'}<input name="password" type="text" minlength="8" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+  <p class="error wide" role="alert"></p><div class="actions wide"><button class="btn primary">Save login</button></div></form>`;
+
+function wireLogin(d, p, done) {
+  const form = $('#access', d);
+  onSubmit(form, async () => {
+    const row = await api('PUT', `/people/${p.id}/access`, { can_login: form.can_login.checked, is_admin: form.is_admin.checked, password: form.password.value || undefined });
+    keepPerson(row);
+    toast(row.can_login ? `${row.name} can log in with ${row.phone}` : `${row.name} can no longer log in`);
+    done();
+  });
+}
+
+async function loginsScreen(_, current) {
+  await loadPeople();
+  if (!current()) return;
+  frame('people', `<div class="head"><h1>People</h1><button class="btn primary" id="add">Add login</button></div><nav class="switch" aria-label="People"><a href="#/people">Everyone</a><a href="#/logins" aria-current="page">Logins</a></nav>
+    <p class="muted">Callers see only the people assigned to them. Admins see everything.</p>
+    <div class="logins"><div class="thead"><span>Name</span><span>Phone</span><span>Last login</span><span>Access</span><span></span></div><div class="list" id="list"></div></div>`);
+  const seen = (t) => (t ? new Date(t.replace(' ', 'T') + 'Z').toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' }) : 'Never logged in');
+  const draw = () => {
+    $('#list').innerHTML = people.filter((p) => p.can_login).sort((a, b) => b.is_admin - a.is_admin || a.name.localeCompare(b.name)).map((p) =>
+      `<div class="row"><button class="who" data-id="${p.id}"><span class="name">${esc(p.name)}</span><small class="sub">${p.is_admin ? 'Admin' : 'Caller'} · ${seen(p.last_login_at)}</small></button>
+      <span class="col num">${esc(showPhone(p.phone))}</span><span class="col">${seen(p.last_login_at)}</span><span class="col">${p.is_admin ? 'Admin' : 'Caller'}</span><button class="btn" data-id="${p.id}" aria-label="Manage ${esc(p.name)}">Manage</button></div>`).join('');
+  };
+  const manage = (p) => dialog(`${dialogHead(p.name, p.phone ? showPhone(p.phone) : 'No phone number yet. Add one under People first.')}${loginFields(p)}`, (d, close) => wireLogin(d, p, () => { close(); draw(); }));
+  $('#list').onclick = (e) => { const b = e.target.closest('[data-id]'); if (b) manage(people.find((p) => p.id === Number(b.dataset.id))); };
+  $('#add').onclick = async () => {
+    const picked = await pickPerson({ title: 'Add login for', list: people.filter((p) => !p.can_login).sort(byTier) });
+    if (picked) await manage({ ...people.find((x) => x.id === picked.id), can_login: 1, new_login: true });
+  };
+  draw();
+}
+
+// ---------- overview (the old Summary sheet) ----------
+
+async function overviewScreen(_, current) {
+  await loadPeople();
+  if (!current()) return;
+  const n = (fn) => people.filter(fn).length;
+  const cell = (v) => `<td${v === 0 ? ' class="zero"' : ''}>${esc(v)}</td>`;
+  // columns: [label, test]; rows: [label, test]. A Total row and column are added.
+  const table = (title, first, rows, cols, full = '') => `<section class="${full}"><h2>${title}</h2><div class="scroll"><table><thead><tr><th>${first}</th>${cols.map(([l]) => `<th>${esc(l)}</th>`).join('')}</tr></thead><tbody>
+    ${rows.map(([l, r]) => `<tr><td>${esc(l)}</td>${cols.map(([, c]) => cell(n((p) => r(p) && c(p)))).join('')}</tr>`).join('')}
+    <tr class="total"><td>Total</td>${cols.map(([, c]) => cell(n((p) => rows.some(([, r]) => r(p)) && c(p)))).join('')}</tr></tbody></table></div></section>`;
+  const all = ['Total', () => true];
+  const unitRows = units().map((u) => [u, (p) => p.unit === u]);
+  const tierRows = [...tiers.map((t) => [`${t.code} · ${t.meaning}`, (p) => p.tier === t.code]), ['No tier yet', (p) => !p.tier]];
+  const typeCols = TYPES.map((t) => [t, (p) => p.type === t]);
+  const flagged = people.filter((p) => p.notes);
+  const stat = (label, v) => `<div class="stat"><b>${v}</b><span>${label}</span></div>`;
+  frame('overview', `<div class="head"><h1>Overview</h1></div>
+    <div class="stats">${stat('People', people.length)}${TYPES.map((t) => stat(t + 's', n((p) => p.type === t))).join('')}${stat('Active', n((p) => p.status === 'Active'))}${stat('Not active', n((p) => p.status !== 'Active'))}</div>
+    <div class="tables">
+    ${table('People by unit', 'Unit', unitRows, [...typeCols, all, ['Active', (p) => p.status === 'Active'], ['Inactive', (p) => p.status === 'Inactive'], ['Abroad / other state', (p) => ['Abroad', 'Other state'].includes(p.status)], ['Status blank', (p) => !p.status]], 'full')}
+    ${table('Tier by unit', 'Tier', tierRows, [...units().map((u) => [u, (p) => p.unit === u]), all], 'full')}
+    ${table('Tier by type', 'Tier', tierRows, [...typeCols, all])}
+    ${table('Workers ready to become members', 'Unit', unitRows, [['Yes', (p) => p.type === 'Worker' && p.to_be_member === 'Yes'], ['No', (p) => p.type === 'Worker' && p.to_be_member === 'No'], ['Not marked', (p) => p.type === 'Worker' && !p.to_be_member], ['Total workers', (p) => p.type === 'Worker']])}
+    </div>
+    <section><h2>People with a note</h2><div class="list" id="flagged">${flagged.map((p) => `<div class="row note"><button class="who" data-id="${p.id}"><span class="name">${esc(p.name)}</span><small>${esc(p.notes)}</small></button></div>`).join('') || '<p class="empty">No notes.</p>'}</div></section>`);
+  $('#flagged').onclick = async (e) => { const b = e.target.closest('[data-id]'); if (b && (await personForm(people.find((p) => p.id === Number(b.dataset.id))))) go(); };
+}
+
+window.addEventListener('hashchange', go);
+start().catch((e) => { app.innerHTML = `<p class="empty">${esc(e.message)}</p>`; });
