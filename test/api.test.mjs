@@ -1,0 +1,242 @@
+// Runs the real Worker on a throwaway database loaded with data/seed.sql: npm test
+import { spawn, execSync } from 'node:child_process';
+import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import assert from 'node:assert/strict';
+import ExcelJS from 'exceljs';
+import { makeXlsx } from '../public/xlsx.js';
+
+const PORT = 8799, BASE = `http://localhost:${PORT}`, CODE = 'test-setup-code';
+const store = mkdtempSync(join(tmpdir(), 'cadres-test-'));
+const sh = (c) => execSync(c, { stdio: 'pipe' });
+sh(`npx wrangler d1 migrations apply cadres --local --persist-to "${store}"`);
+sh(`npx wrangler d1 execute cadres --local --persist-to "${store}" --file data/seed.sql`);
+const server = spawn(`npx wrangler dev --port ${PORT} --inspector-port 9339 --persist-to "${store}" --var SETUP_CODE:${CODE}`, { shell: true, stdio: 'pipe' });
+let log = ''; server.stdout.on('data', (d) => (log += d)); server.stderr.on('data', (d) => (log += d));
+
+function client() {
+  let cookie = '';
+  return async (method, path, body, headers = {}) => {
+    const r = await fetch(BASE + '/api' + path, { method, headers: { 'Content-Type': 'application/json', Cookie: cookie, ...headers }, body: body && JSON.stringify(body) });
+    const set = r.headers.get('set-cookie'); if (set) cookie = set.split(';')[0];
+    return { status: r.status, data: await r.json(), set };
+  };
+}
+let passed = 0, failed = 0;
+async function check(name, fn) {
+  try { await fn(); passed++; console.log('ok   ' + name); } catch (e) { failed++; console.log(`FAIL ${name}\n     ${e.message.split('\n').slice(0, 6).join('\n     ')}`); }
+}
+
+try {
+  for (let i = 0; ; i++) { try { if ((await fetch(BASE + '/api/me')).ok) break; } catch {} if (i > 80) throw new Error('server did not start\n' + log); await new Promise((r) => setTimeout(r, 250)); }
+
+  const book = new ExcelJS.Workbook(); await book.xlsx.readFile('../New_Mahe_Area_Members.xlsx');
+  const sum = book.getWorksheet('Summary'), num = (a) => sum.getCell(a).result ?? 0;
+  const admin = client(), caller = client(), anon = client();
+  // Whose login the tests set up: a phone number from the register, kept out of the code in .dev.vars.
+  const ADMIN_PHONE = /^TEST_ADMIN_PHONE=(.+)$/m.exec(readFileSync('.dev.vars', 'utf8'))?.[1].trim() || assert.fail('Add TEST_ADMIN_PHONE to .dev.vars'), PW = 'test-password-1';
+  let people, prog, fresh;
+
+  await check('fresh app asks for setup; wrong code refused; password length enforced', async () => {
+    assert.equal((await anon('GET', '/me')).data.setup_needed, true);
+    assert.equal((await anon('POST', '/setup', { code: 'nope', phone: ADMIN_PHONE, password: PW })).status, 403);
+    assert.equal((await anon('POST', '/setup', { code: CODE, phone: ADMIN_PHONE, password: 'short' })).status, 400);
+  });
+  await check('setup makes the first admin, once; cookie is locked down', async () => {
+    const r = await admin('POST', '/setup', { code: CODE, phone: ADMIN_PHONE, password: PW });
+    assert.equal(r.status, 200); assert.match(r.set, /HttpOnly; Secure; SameSite=Lax/);
+    assert.equal((await admin('GET', '/me')).data.user.is_admin, 1);
+    assert.equal((await anon('POST', '/setup', { code: CODE, phone: ADMIN_PHONE, password: PW })).status, 403);
+  });
+  await check('nothing is readable without a login', async () => {
+    for (const p of ['/people', '/programs', '/programs/1', '/my-calls', '/people/1/history']) assert.equal((await anon('GET', p)).status, 401, p);
+  });
+  await check('every Summary figure matches the Excel', async () => {
+    people = (await admin('GET', '/people')).data.people;
+    const n = (f) => people.filter(f).length, T = ['Member', 'Worker', 'Associate'];
+    let compared = 0; const eq = (got, cell) => { assert.equal(got, num(cell), cell); compared++; };
+    assert.equal(people.length, 175);
+    for (let r = 6; r <= 12; r++) { const u = sum.getCell('A' + r).value, U = (p) => p.unit === u;
+      T.forEach((t, i) => eq(n((p) => U(p) && p.type === t), 'BCD'[i] + r)); eq(n(U), 'E' + r);
+      eq(n((p) => U(p) && p.status === 'Active'), 'F' + r); eq(n((p) => U(p) && p.status === 'Inactive'), 'G' + r);
+      eq(n((p) => U(p) && ['Abroad', 'Other state'].includes(p.status)), 'H' + r); eq(n((p) => U(p) && !p.status), 'I' + r); }
+    for (let r = 17; r <= 26; r++) { const t = r === 26 ? null : sum.getCell('A' + r).value;
+      [...'CDEFGHI'].forEach((c) => eq(n((p) => p.tier === t && p.unit === sum.getCell(c + 16).value), c + r)); eq(n((p) => p.tier === t), 'J' + r); }
+    for (let r = 31; r <= 40; r++) { const t = r === 40 ? null : sum.getCell('A' + r).value;
+      T.forEach((ty, i) => eq(n((p) => p.tier === t && p.type === ty), 'CDE'[i] + r)); eq(n((p) => p.tier === t), 'F' + r); }
+    for (let r = 45; r <= 51; r++) { const u = sum.getCell('A' + r).value, W = (p) => p.unit === u && p.type === 'Worker';
+      eq(n((p) => W(p) && p.to_be_member === 'Yes'), 'B' + r); eq(n((p) => W(p) && p.to_be_member === 'No'), 'C' + r); eq(n((p) => W(p) && !p.to_be_member), 'D' + r); eq(n(W), 'E' + r); }
+    eq(n((p) => p.notes), 'B55'); console.log(`     ${compared} figures compared`);
+  });
+  await check('every person and call status matches the Excel row by row', async () => {
+    const v = (c) => (typeof c.value === 'string' ? c.value.trim() : c.value) || null;
+    const by = new Map(people.map((p) => [p.id, p])); let rows = 0;
+    book.getWorksheet('Cadres').eachRow((r, i) => { if (i === 1 || !v(r.getCell(1))) return; rows++; const p = by.get(v(r.getCell(1)));
+      ['name', null, 'unit', 'type', 'blood_group', 'to_be_member', 'tier', 'status', 'location', 'notes'].forEach((k, j) => k && assert.equal(p[k], v(r.getCell(j + 2)), `SL ${p.id} ${k}`));
+      assert.equal(String(p.phone ?? '').replace(/\D/g, ''), String(v(r.getCell(3)) ?? '').replace(/\D/g, ''), `SL ${p.id} phone`); });
+    assert.equal(rows, 175);
+    prog = (await admin('GET', '/programs')).data[0];
+    assert.equal(prog.name, 'Report Submission & Area Election'); assert.equal(prog.date, '2026-12-24');
+    const live = (await admin('GET', '/programs/1')).data;
+    const st = new Map(live.entries.map((e) => [e.person_id, e.status]));
+    const CODE = { Contacted: 'waiting', Confirmed: 'coming', 'Not coming': 'not_coming', Attended: 'attended' };
+    const s = book.getWorksheet('Programs'); for (let i = 8; i <= s.rowCount; i++) if (s.getCell(i, 1).value) assert.equal(st.get(s.getCell(i, 1).value) ?? 'new', CODE[v(s.getCell(i, 10))] ?? 'new', 'row ' + i);
+    assert.equal(live.events.length, 34); assert.ok(live.events.every((e) => e.at === null && e.by_name === null)); assert.ok(live.events.every((e) => st.has(e.person_id)));
+    fresh = people.find((p) => !st.has(p.id)).id;
+  });
+
+  const C = 22, others = [57, 82, 93];
+  const callerPhone = people.find((p) => p.id === C).phone;
+  await check('admin turns a login on; password is required first time', async () => {
+    assert.equal((await admin('PUT', `/people/${C}/access`, { can_login: true })).status, 400);
+    assert.equal((await admin('PUT', `/people/${C}/access`, { can_login: true, password: 'caller-pass-1' })).status, 200);
+    assert.equal((await caller('POST', '/login', { phone: callerPhone, password: 'wrong-pass' })).status, 401);
+    assert.equal((await caller('POST', '/login', { phone: callerPhone, password: 'caller-pass-1' })).status, 200);
+  });
+  await check('assigning in bulk keeps the existing statuses', async () => {
+    const before = new Map((await admin('GET', '/programs/1')).data.entries.map((e) => [e.person_id, e.status]));
+    assert.equal((await admin('PUT', '/programs/1/entries', { person_ids: people.map((p) => p.id), caller_id: 33 })).status, 200);
+    assert.equal((await admin('PUT', '/programs/1/entries', { person_ids: others, caller_id: C })).status, 200);
+    const after = (await admin('GET', '/programs/1')).data.entries;
+    assert.equal(after.length, 175); after.forEach((e) => assert.equal(e.status, before.get(e.person_id) ?? 'new'));
+    assert.deepEqual(after.filter((e) => e.caller_id === C).map((e) => e.person_id).sort(), others);
+  });
+  await check('the log works out each status, and undo steps back', async () => {
+    const log = (kind, extra) => admin('POST', '/programs/1/log', { person_ids: [fresh], kind, ...extra });
+    const status = async (kind, extra) => (await log(kind, extra)).data.entries[0].status;
+    assert.equal(await status('message'), 'waiting');
+    assert.equal(await status('call_missed'), 'missed');
+    assert.equal(await status('message'), 'waiting');
+    for (const bad of [['later'], ['later', { follow_up_at: 'soon' }], ['dance'], ['contacted']]) assert.equal((await log(...bad)).status, 400, bad[0]);
+    const later = (await log('later', { follow_up_at: '2027-01-02T18:00:00+05:30', note: ' After work ' })).data;
+    assert.equal(later.entries[0].status, 'later'); assert.equal(later.entries[0].follow_up_at, '2027-01-02T12:30:00Z');
+    assert.equal(await status('call_missed'), 'later', 'a missed call does not erase an answer');
+    assert.equal((await log('reconfirmed')).status, 400, 'no second confirmation before a first');
+    const coming = (await log('coming')).data;
+    assert.equal(coming.entries[0].status, 'coming'); assert.equal(coming.entries[0].follow_up_at, null);
+    assert.deepEqual(coming.events.map((e) => e.kind), ['message', 'call_missed', 'message', 'later', 'call_missed', 'coming']);
+    assert.equal(coming.events[3].note, 'After work'); assert.equal(coming.events[3].by_name, (await admin('GET', '/me')).data.user.name); assert.match(coming.events[3].at, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/);
+    const undo = async (event_ids) => (await admin('POST', '/programs/1/undo', { event_ids })).data;
+    const again = (await log('reconfirmed')).data;
+    assert.equal(again.entries[0].status, 'reconfirmed');
+    assert.equal(await status('message'), 'reconfirmed', 'a reminder does not undo a confirmation');
+    assert.equal(await status('reconfirmed'), 'reconfirmed');
+    assert.equal((await undo((await admin('GET', '/programs/1')).data.events.filter((e) => e.person_id === fresh).slice(6).map((e) => e.id))).entries[0].status, 'coming');
+    let back = await undo(coming.event_ids);
+    assert.equal(back.entries[0].status, 'later'); assert.equal(back.entries[0].follow_up_at, '2027-01-02T12:30:00Z');
+    back = await undo(back.events.slice(3).map((e) => e.id));
+    assert.equal(back.entries[0].status, 'waiting');
+    back = await undo(back.events.map((e) => e.id));
+    assert.equal(back.entries[0].status, 'new'); assert.equal(back.events.length, 0);
+    assert.equal((await admin('POST', '/programs/1/undo', { event_ids: [999999] })).status, 403);
+    // Once the call-back time has come, trying again and not getting through shows as that.
+    const due = (await log('later', { follow_up_at: '2026-01-01T10:00:00Z' })).data;
+    assert.equal(due.entries[0].status, 'later');
+    const tried = (await log('call_missed')).data;
+    assert.equal(tried.entries[0].status, 'missed'); assert.equal(tried.entries[0].follow_up_at, null);
+    assert.equal((await log('message')).data.entries[0].status, 'waiting');
+    assert.equal((await undo([...tried.event_ids, ...due.event_ids])).entries[0].status, 'waiting');
+    assert.equal((await undo((await admin('GET', '/programs/1')).data.events.filter((e) => e.person_id === fresh).map((e) => e.id))).entries[0].status, 'new');
+    const before = (await admin('GET', '/programs/1')).data;
+    const many = (await admin('POST', '/programs/1/log', { person_ids: [fresh, 57, 82, 57, 999999], kind: 'call_missed' })).data;
+    assert.equal(many.event_ids.length, 3); assert.equal(many.entries.length, 3);
+    await undo(many.event_ids);
+    assert.deepEqual((await admin('GET', '/programs/1')).data, before);
+    assert.equal((await admin('POST', '/programs/999/log', { person_ids: [57], kind: 'coming' })).status, 404);
+  });
+  await check('caller sees only their people, without private fields', async () => {
+    const { rows, events } = (await caller('GET', '/my-calls')).data;
+    assert.deepEqual(rows.map((r) => r.id).sort(), others);
+    assert.deepEqual(Object.keys(rows[0]).sort(), ['date', 'follow_up_at', 'id', 'name', 'phone', 'program', 'program_id', 'status', 'type', 'unit']);
+    assert.ok(events.length > 0 && events.every((e) => others.includes(e.person_id)));
+  });
+  await check('caller can record only for their people, cannot mark attendance, and undoes only their own entries', async () => {
+    const log = (who, person_ids, kind) => who('POST', '/programs/1/log', { person_ids, kind });
+    const mine = await log(caller, [82], 'coming');
+    assert.equal(mine.status, 200); assert.equal(mine.data.entries[0].status, 'coming');
+    assert.equal((await log(caller, [10], 'coming')).status, 403);
+    assert.equal((await log(caller, [82, 10], 'coming')).status, 403);
+    assert.equal((await log(caller, [82], 'attended')).status, 403);
+    const theirs = await log(admin, [82], 'message');
+    assert.equal((await caller('POST', '/programs/1/undo', { event_ids: theirs.data.event_ids })).status, 403);
+    const note = (who, id, text) => who('POST', '/programs/1/note', { event_id: id, note: text });
+    assert.equal((await note(caller, theirs.data.event_ids[0], 'x')).status, 403);
+    assert.equal((await note(caller, mine.data.event_ids[0], '  Bringing a friend ')).data.events.find((e) => e.id === mine.data.event_ids[0]).note, 'Bringing a friend');
+    assert.equal((await note(admin, mine.data.event_ids[0], '')).data.events.find((e) => e.id === mine.data.event_ids[0]).note, null);
+    assert.equal((await note(admin, 999999, 'x')).status, 403);
+    assert.equal((await caller('POST', '/programs/1/undo', { event_ids: mine.data.event_ids })).data.entries[0].status, 'waiting');
+    await log(caller, [57], 'coming');
+    await log(admin, [57], 'attended');
+    assert.equal((await log(caller, [57], 'not_coming')).status, 403);
+    const e = (await admin('GET', '/programs/1')).data.entries.find((x) => x.person_id === 57);
+    assert.equal(e.status, 'attended'); assert.equal(e.caller_id, C);
+    assert.equal((await caller('GET', '/my-calls')).data.rows.find((r) => r.id === 57).status, 'attended');
+  });
+  await check('caller is refused on every admin route', async () => {
+    for (const [m, p, b] of [['GET', '/people'], ['POST', '/people', {}], ['PUT', '/people/22', {}], ['DELETE', '/people/57'], ['PUT', '/people/22/access', { can_login: true, is_admin: true }], ['GET', '/people/57/history'], ['GET', '/programs'], ['POST', '/programs', {}], ['GET', '/programs/1'], ['PUT', '/programs/1', {}], ['DELETE', '/programs/1'], ['PUT', '/programs/1/entries', { person_ids: [57], caller_id: 22 }]]) assert.equal((await caller(m, p, b)).status, 403, m + p);
+  });
+  await check('requests from another website are blocked', async () => {
+    assert.equal((await admin('POST', '/programs', { name: 'x' }, { Origin: 'https://evil.example' })).status, 403);
+    assert.equal((await admin('POST', '/programs', { name: 'x' }, { 'Content-Type': 'text/plain' })).status, 415);
+  });
+  await check('changing a password, resetting one and turning login off all take effect at once', async () => {
+    assert.equal((await caller('POST', '/password', { current: 'bad', password: 'caller-pass-2' })).status, 400);
+    assert.equal((await caller('POST', '/password', { current: 'caller-pass-1', password: 'caller-pass-2' })).status, 200);
+    assert.equal((await caller('GET', '/my-calls')).status, 200);
+    await admin('PUT', `/people/${C}/access`, { can_login: true, password: 'caller-pass-3' });
+    assert.equal((await caller('GET', '/my-calls')).status, 401);
+    assert.equal((await caller('POST', '/login', { phone: callerPhone, password: 'caller-pass-3' })).status, 200);
+    await admin('PUT', `/people/${C}/access`, { can_login: false });
+    assert.equal((await caller('GET', '/my-calls')).status, 401);
+    assert.equal((await caller('POST', '/login', { phone: callerPhone, password: 'caller-pass-3' })).status, 401);
+  });
+  await check('admin cannot lock themself out or delete themself', async () => {
+    assert.equal((await admin('PUT', '/people/40/access', { can_login: false })).status, 400);
+    assert.equal((await admin('PUT', '/people/40/access', { can_login: true, is_admin: false })).status, 400);
+    assert.equal((await admin('DELETE', '/people/40')).status, 400);
+  });
+  await check('new person gets the next SL (as in the Excel), joins programs; duplicates are flagged', async () => {
+    const p = { name: "O'Brien <b>", phone: '98765 43210', unit: 'Paral', type: 'Worker' };
+    const r = await admin('POST', '/people', p);
+    assert.equal(r.status, 201); assert.equal(r.data.id, num('B59')); assert.equal(r.data.phone, '+919876543210');
+    assert.equal((await admin('POST', '/people', p)).status, 409);
+    assert.equal((await admin('POST', '/people', { ...p, type: 'Boss' })).status, 400);
+    assert.equal((await admin('PUT', '/people/178', { ...p, tier: 'A' })).data.tier, 'A');
+    for (const available_until of [undefined, 'soon', '2020-01-01']) assert.equal((await admin('PUT', '/people/178', { ...p, tier: 'T', available_until })).status, 400, `here until ${available_until}`);
+    const here = (await admin('PUT', '/people/178', { ...p, tier: 'T', available_until: '2099-01-05' })).data;
+    assert.equal(here.tier, 'T'); assert.equal(here.available_until, '2099-01-05');
+    assert.equal((await admin('GET', '/people')).data.people.find((x) => x.id === 178).tier, 'T');
+    assert.equal((await admin('PUT', '/people/178', { ...p, tier: 'A', available_until: '2099-01-05' })).data.available_until, null);
+    assert.equal((await admin('GET', '/people/178/history')).data[0].status, 'new');
+    assert.equal((await admin('DELETE', '/people/178')).status, 200);
+  });
+  await check('programs can be created, renamed and deleted with their statuses', async () => {
+    assert.equal((await admin('POST', '/programs', { name: 'T', date: '2026-13-01' })).status, 400);
+    const g = (await admin('POST', '/programs', { name: 'T', date: '2027-01-05' })).data;
+    await admin('POST', `/programs/${g.id}/log`, { person_ids: [57], kind: 'coming' });
+    assert.equal((await admin('GET', '/people/57/history')).data.find((h) => h.id === g.id).status, 'coming');
+    assert.equal((await admin('PUT', `/programs/${g.id}`, { name: 'T2', date: '' })).data.date, null);
+    assert.equal((await admin('DELETE', `/programs/${g.id}`)).status, 200);
+    assert.equal((await admin('GET', `/programs/${g.id}`)).status, 404);
+    assert.equal((await admin('GET', '/programs/1')).data.entries.length, 175);
+  });
+  await check('password guessing is stopped', async () => {
+    let last; for (let i = 0; i < 9; i++) last = await anon('POST', '/login', { phone: '+919000000000', password: 'guess' + i });
+    assert.equal(last.status, 429);
+  });
+  await check('exported Excel opens and keeps phone numbers intact', async () => {
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(await makeXlsx('A/B: test', ['Name', 'Phone'], [["O'Brien <b>&", '+919876543210'], ['=1+1', null]]).arrayBuffer());
+    const s = wb.worksheets[0]; assert.equal(s.getCell('A2').text, "O'Brien <b>&"); assert.equal(s.getCell('B2').text, '+919876543210'); assert.equal(s.getCell('A3').text, '=1+1');
+  });
+  await check('pages carry the security headers', async () => {
+    const r = await fetch(BASE + '/'); assert.match(r.headers.get('content-security-policy') || '', /default-src 'none'/);
+  });
+} catch (e) { failed++; console.log(e); } finally {
+  if (process.platform === 'win32') { try { execSync(`taskkill /pid ${server.pid} /T /F`, { stdio: 'ignore' }); } catch {} } else server.kill();
+  await new Promise((r) => setTimeout(r, 800));
+  try { rmSync(store, { recursive: true, force: true }); } catch {}
+  console.log(`\n${passed} passed, ${failed} failed`);
+  process.exit(failed ? 1 : 0);
+}
