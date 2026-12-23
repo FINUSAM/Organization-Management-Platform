@@ -1,0 +1,442 @@
+import { hashPassword, verifyPassword, sha256, sameSecret, randomToken } from './auth.js';
+import { normalizePhone } from './phone.js';
+
+const TYPES = ['Member', 'Worker', 'Associate'];
+const PERSON_STATUSES = ['Active', 'Inactive', 'Abroad', 'Other state'];
+// What can be recorded about a call. An answer settles where the person stands; a message or a missed call leaves it open.
+// Tier T is someone usually away (tier G) who is here until a date. The dates are Indian ones.
+const HERE_FOR_NOW = 'T', AWAY = 'G';
+const today = () => new Date(Date.now() + 330 * 60000).toISOString().slice(0, 10);
+const ANSWERS = ['later', 'coming', 'reconfirmed', 'not_coming', 'attended'];
+const LOGGABLE = ['message', 'call_missed', ...ANSWERS];
+const SESSION_DAYS = 30;
+const ATTEMPT_WINDOW = 15 * 60;
+const COOKIE = 'session';
+
+class HttpError extends Error {
+  constructor(status, message) { super(message); this.status = status; }
+}
+const fail = (status, message) => { throw new HttpError(status, message); };
+const now = () => Math.floor(Date.now() / 1000);
+const json = (data, status = 200, headers = {}) =>
+  Response.json(data, { status, headers: { 'Cache-Control': 'no-store', ...headers } });
+
+// ---------- input checks ----------
+
+const text = (v, max = 200) => String(v ?? '').trim().slice(0, max) || null;
+const oneOf = (v, allowed, label) => {
+  const t = text(v);
+  if (t && !allowed.includes(t)) fail(400, `${label} is not valid.`);
+  return t;
+};
+const checkPassword = (p) => {
+  if (typeof p !== 'string' || p.length < 8) fail(400, 'The password needs at least 8 characters.');
+  if (p.length > 200) fail(400, 'The password is too long.');
+  return p;
+};
+
+async function readPerson(db, body) {
+  const tiers = (await db.prepare('SELECT code FROM tiers').all()).results.map((t) => t.code);
+  const phone = normalizePhone(body.phone);
+  if (phone && !/^\+\d{8,15}$/.test(phone)) fail(400, 'Check the phone number.');
+  const tier = oneOf(body.tier, tiers, 'Tier');
+  const until = tier === HERE_FOR_NOW ? text(body.available_until) : null;
+  if (tier === HERE_FOR_NOW) {
+    if (!until || !/^\d{4}-\d{2}-\d{2}$/.test(until) || isNaN(Date.parse(until))) fail(400, 'Choose the date they are here until.');
+    if (until < today()) fail(400, 'That date has already passed.');
+  }
+  return {
+    name: text(body.name) || fail(400, 'Enter a name.'),
+    phone,
+    unit: text(body.unit) || fail(400, 'Choose a unit.'),
+    type: oneOf(body.type, TYPES, 'Type') || fail(400, 'Choose a type.'),
+    blood_group: text(body.blood_group, 10),
+    to_be_member: oneOf(body.to_be_member, ['Yes', 'No'], 'To be member'),
+    tier,
+    available_until: until,
+    status: oneOf(body.status, PERSON_STATUSES, 'Status'),
+    location: text(body.location),
+    notes: text(body.notes, 2000),
+  };
+}
+
+function readProgram(body) {
+  const date = text(body.date);
+  if (date && (!/^\d{4}-\d{2}-\d{2}$/.test(date) || isNaN(Date.parse(date)))) fail(400, 'Check the date.');
+  return { name: text(body.name) || fail(400, 'Enter a program name.'), date };
+}
+
+// ---------- sessions ----------
+
+const cookie = (value, maxAge) =>
+  ({ 'Set-Cookie': `${COOKIE}=${value}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${maxAge}` });
+
+const readToken = (req) => (req.headers.get('Cookie') || '').match(/(?:^|;\s*)session=([0-9a-f]{64})/)?.[1];
+
+async function currentUser(req, db) {
+  const token = readToken(req);
+  if (!token) return null;
+  return db.prepare(
+    `SELECT p.id, p.name, p.is_admin FROM sessions s JOIN people p ON p.id = s.person_id
+     WHERE s.token_hash = ? AND s.expires_at > ? AND p.can_login = 1`
+  ).bind(await sha256(token), now()).first();
+}
+
+async function startSession(db, personId) {
+  const token = randomToken();
+  await db.batch([
+    db.prepare('DELETE FROM sessions WHERE expires_at <= ?').bind(now()),
+    db.prepare('INSERT INTO sessions (token_hash, person_id, expires_at) VALUES (?, ?, ?)')
+      .bind(await sha256(token), personId, now() + SESSION_DAYS * 86400),
+    db.prepare("UPDATE people SET last_login_at = datetime('now') WHERE id = ?").bind(personId),
+  ]);
+  return cookie(token, SESSION_DAYS * 86400);
+}
+
+// Counts the attempt before checking the password, so parallel guesses cannot slip past.
+async function limitAttempts(req, db, phone) {
+  const keys = [`phone:${phone}`, `ip:${req.headers.get('CF-Connecting-IP') || 'local'}`];
+  const since = now() - ATTEMPT_WINDOW;
+  const [, , , byPhone, byIp] = await db.batch([
+    db.prepare('DELETE FROM login_attempts WHERE at <= ?').bind(since),
+    ...keys.map((k) => db.prepare('INSERT INTO login_attempts (key, at) VALUES (?, ?)').bind(k, now())),
+    ...keys.map((k) => db.prepare('SELECT COUNT(*) AS n FROM login_attempts WHERE key = ?').bind(k)),
+  ]);
+  if (byPhone.results[0].n > 8 || byIp.results[0].n > 40) fail(429, 'Too many tries. Wait 15 minutes and try again.');
+  return () => db.prepare('DELETE FROM login_attempts WHERE key = ?').bind(keys[0]).run();
+}
+
+const setupNeeded = async (db) =>
+  !(await db.prepare('SELECT 1 AS x FROM people WHERE is_admin = 1 AND can_login = 1 AND password_hash IS NOT NULL LIMIT 1').first());
+
+// ---------- routes ----------
+// access: 'public' needs no login, 'user' any login, 'admin' admins only.
+
+const routes = [];
+const route = (method, path, access, handler) =>
+  routes.push({ method, access, handler, pattern: new RegExp('^/api' + path.replace(/:\w+/g, '(\\d+)') + '$') });
+
+route('GET', '/me', 'public', async ({ db, user }) =>
+  json({ user: user || null, setup_needed: user ? false : await setupNeeded(db) }));
+
+// First run only: whoever holds the setup code picks their own admin password.
+route('POST', '/setup', 'public', async ({ req, env, db, body }) => {
+  const phone = normalizePhone(body.phone);
+  const clear = await limitAttempts(req, db, 'setup');
+  if (!(await setupNeeded(db))) fail(403, 'Setup is already done. Log in instead.');
+  if (!env.SETUP_CODE || !(await sameSecret(String(body.code || ''), env.SETUP_CODE))) fail(403, 'That setup code is not right.');
+  const { results } = await db.prepare('SELECT id FROM people WHERE phone = ?').bind(phone).all();
+  if (results.length !== 1) fail(400, 'That phone number does not match exactly one person in the register.');
+  const hash = await hashPassword(checkPassword(body.password));
+  await db.prepare('UPDATE people SET can_login = 1, is_admin = 1, password_hash = ? WHERE id = ?').bind(hash, results[0].id).run();
+  await clear();
+  return json({ ok: true }, 200, await startSession(db, results[0].id));
+});
+
+route('POST', '/login', 'public', async ({ req, db, body }) => {
+  const phone = normalizePhone(body.phone);
+  if (!phone || !body.password) fail(400, 'Enter your phone number and password.');
+  const clear = await limitAttempts(req, db, phone);
+  const person = await db.prepare('SELECT id, password_hash FROM people WHERE phone = ? AND can_login = 1').bind(phone).first();
+  const ok = await verifyPassword(String(body.password).slice(0, 200), person?.password_hash);
+  if (!ok || !person) fail(401, 'Wrong phone number or password.');
+  await clear();
+  return json({ ok: true }, 200, await startSession(db, person.id));
+});
+
+route('POST', '/logout', 'user', async ({ req, db }) => {
+  await db.prepare('DELETE FROM sessions WHERE token_hash = ?').bind(await sha256(readToken(req))).run();
+  return json({ ok: true }, 200, cookie('', 0));
+});
+
+route('POST', '/password', 'user', async ({ req, db, user, body }) => {
+  const clear = await limitAttempts(req, db, `change:${user.id}`);
+  const { password_hash } = await db.prepare('SELECT password_hash FROM people WHERE id = ?').bind(user.id).first();
+  if (!(await verifyPassword(String(body.current || '').slice(0, 200), password_hash))) fail(400, 'Your current password is not right.');
+  const hash = await hashPassword(checkPassword(body.password));
+  await db.batch([
+    db.prepare('UPDATE people SET password_hash = ? WHERE id = ?').bind(hash, user.id),
+    db.prepare('DELETE FROM sessions WHERE person_id = ? AND token_hash <> ?').bind(user.id, await sha256(readToken(req))),
+  ]);
+  await clear();
+  return json({ ok: true });
+});
+
+// ----- a caller's own list -----
+
+route('GET', '/my-calls', 'user', async ({ db, user }) => {
+  const [rows, events] = await db.batch([
+    db.prepare(
+      `SELECT e.program_id, g.name AS program, g.date, p.id, p.name, p.phone, p.unit, p.type, e.status, e.follow_up_at
+       FROM entries e JOIN programs g ON g.id = e.program_id JOIN people p ON p.id = e.person_id
+       LEFT JOIN tiers t ON t.code = p.tier
+       WHERE e.caller_id = ? ORDER BY g.date IS NULL, g.date DESC, g.id DESC, COALESCE(t.sort_order, 99), p.name`
+    ).bind(user.id),
+    db.prepare(
+      `SELECT ${EVENT_COLUMNS} FROM events v JOIN entries e ON e.program_id = v.program_id AND e.person_id = v.person_id
+       LEFT JOIN people b ON b.id = v.by_id WHERE e.caller_id = ? ORDER BY v.id`
+    ).bind(user.id),
+  ]);
+  return json({ rows: rows.results, events: events.results });
+});
+
+// ----- people -----
+
+const PERSON_COLUMNS = 'id, name, phone, unit, type, blood_group, to_be_member, tier, available_until, status, location, notes, can_login, is_admin, last_login_at';
+
+route('GET', '/people', 'admin', async ({ db }) => {
+  const [, people, tiers] = await db.batch([
+    // Anyone whose time here has run out is away again.
+    db.prepare(`UPDATE people SET tier = '${AWAY}', available_until = NULL WHERE tier = '${HERE_FOR_NOW}' AND available_until < ?`).bind(today()),
+    db.prepare(`SELECT ${PERSON_COLUMNS} FROM people ORDER BY name COLLATE NOCASE`),
+    db.prepare('SELECT * FROM tiers ORDER BY sort_order'),
+  ]);
+  return json({ people: people.results, tiers: tiers.results });
+});
+
+async function phoneClash(db, phone, id, allowed) {
+  if (!phone || allowed) return;
+  const other = await db.prepare('SELECT name FROM people WHERE phone = ? AND id <> ? LIMIT 1').bind(phone, id).first();
+  if (other) fail(409, `${other.name} already has this phone number.`);
+}
+
+route('POST', '/people', 'admin', async ({ db, body }) => {
+  const p = await readPerson(db, body);
+  await phoneClash(db, p.phone, 0, body.allow_duplicate);
+  const cols = Object.keys(p);
+  const row = await db.prepare(
+    `INSERT INTO people (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')}) RETURNING ${PERSON_COLUMNS}`
+  ).bind(...Object.values(p)).first();
+  return json(row, 201);
+});
+
+route('PUT', '/people/:id', 'admin', async ({ db, body, ids }) => {
+  const before = await db.prepare('SELECT phone, can_login FROM people WHERE id = ?').bind(ids[0]).first() || fail(404, 'That person is no longer in the register.');
+  const p = await readPerson(db, body);
+  if (before.can_login && !p.phone) fail(400, 'This person logs in with their phone number, so it cannot be empty.');
+  if (p.phone !== before.phone) await phoneClash(db, p.phone, ids[0], body.allow_duplicate && !before.can_login);
+  const row = await db.prepare(
+    `UPDATE people SET ${Object.keys(p).map((c) => `${c} = ?`).join(', ')} WHERE id = ? RETURNING ${PERSON_COLUMNS}`
+  ).bind(...Object.values(p), ids[0]).first();
+  return json(row);
+});
+
+route('DELETE', '/people/:id', 'admin', async ({ db, user, ids }) => {
+  if (ids[0] === user.id) fail(400, 'You cannot delete yourself.');
+  await db.prepare('DELETE FROM people WHERE id = ?').bind(ids[0]).run();
+  return json({ ok: true });
+});
+
+route('PUT', '/people/:id/access', 'admin', async ({ db, user, body, ids }) => {
+  const id = ids[0];
+  const canLogin = body.can_login ? 1 : 0;
+  const isAdmin = canLogin && body.is_admin ? 1 : 0;
+  if (id === user.id && !(canLogin && isAdmin)) fail(400, 'You cannot remove your own access. Ask another admin.');
+  const person = await db.prepare('SELECT phone, password_hash FROM people WHERE id = ?').bind(id).first() || fail(404, 'That person is no longer in the register.');
+  if (canLogin) {
+    if (!person.phone) fail(400, 'Add a phone number first. It is what they log in with.');
+    const other = await db.prepare('SELECT name FROM people WHERE phone = ? AND can_login = 1 AND id <> ?').bind(person.phone, id).first();
+    if (other) fail(409, `${other.name} already logs in with this phone number.`);
+    if (!person.password_hash && !body.password) fail(400, 'Set a starting password.');
+  }
+  const hash = body.password ? await hashPassword(checkPassword(body.password)) : null;
+  const changes = [
+    db.prepare('UPDATE people SET can_login = ?, is_admin = ?, password_hash = COALESCE(?, password_hash) WHERE id = ?').bind(canLogin, isAdmin, hash, id),
+  ];
+  if ((!canLogin || hash) && id !== user.id) changes.push(db.prepare('DELETE FROM sessions WHERE person_id = ?').bind(id));
+  await db.batch(changes);
+  return json(await db.prepare(`SELECT ${PERSON_COLUMNS} FROM people WHERE id = ?`).bind(id).first());
+});
+
+route('GET', '/people/:id/history', 'admin', async ({ db, ids }) => {
+  const { results } = await db.prepare(
+    `SELECT g.id, g.name, g.date, COALESCE(e.status, 'new') AS status, e.follow_up_at, c.name AS caller
+     FROM programs g LEFT JOIN entries e ON e.program_id = g.id AND e.person_id = ?
+     LEFT JOIN people c ON c.id = e.caller_id ORDER BY g.date IS NULL, g.date DESC, g.id DESC`
+  ).bind(ids[0]).all();
+  return json(results);
+});
+
+// ----- programs -----
+
+route('GET', '/programs', 'admin', async ({ db }) => {
+  const [programs, counts] = await db.batch([
+    db.prepare('SELECT id, name, date FROM programs ORDER BY date IS NULL, date DESC, id DESC'),
+    db.prepare('SELECT program_id, status, COUNT(*) AS n, COUNT(caller_id) AS assigned FROM entries GROUP BY program_id, status'),
+  ]);
+  return json(programs.results.map((g) => {
+    const mine = counts.results.filter((c) => c.program_id === g.id);
+    return { ...g, assigned: mine.reduce((s, c) => s + c.assigned, 0), counts: Object.fromEntries(mine.map((c) => [c.status, c.n])) };
+  }));
+});
+
+route('POST', '/programs', 'admin', async ({ db, body }) => {
+  const p = readProgram(body);
+  return json(await db.prepare('INSERT INTO programs (name, date) VALUES (?, ?) RETURNING id, name, date').bind(p.name, p.date).first(), 201);
+});
+
+route('PUT', '/programs/:id', 'admin', async ({ db, body, ids }) => {
+  const p = readProgram(body);
+  const row = await db.prepare('UPDATE programs SET name = ?, date = ? WHERE id = ? RETURNING id, name, date').bind(p.name, p.date, ids[0]).first();
+  return json(row || fail(404, 'That program no longer exists.'));
+});
+
+route('DELETE', '/programs/:id', 'admin', async ({ db, ids }) => {
+  await db.prepare('DELETE FROM programs WHERE id = ?').bind(ids[0]).run();
+  return json({ ok: true });
+});
+
+route('GET', '/programs/:id', 'admin', async ({ db, ids }) => {
+  const program = await db.prepare('SELECT id, name, date FROM programs WHERE id = ?').bind(ids[0]).first() || fail(404, 'That program no longer exists.');
+  return json({ ...program, ...(await snapshot(db, ids[0])) });
+});
+
+// Gives these people a caller; caller_id null unassigns.
+route('PUT', '/programs/:id/entries', 'admin', async ({ db, body, ids }) => {
+  const people = Array.isArray(body.person_ids) ? body.person_ids.filter(Number.isInteger) : [];
+  if (!people.length) fail(400, 'Choose at least one person.');
+  if (!('caller_id' in body)) fail(400, 'Nothing to change.');
+  const caller = body.caller_id === null ? null : Number(body.caller_id);
+  if (!(await db.prepare('SELECT 1 AS x FROM programs WHERE id = ?').bind(ids[0]).first())) fail(404, 'That program no longer exists.');
+  if (caller !== null && !(await db.prepare('SELECT 1 AS x FROM people WHERE id = ?').bind(caller).first())) fail(400, 'That caller is no longer in the register.');
+  await db.prepare(
+    `INSERT INTO entries (program_id, person_id, caller_id)
+     SELECT ?1, p.id, ?2 FROM people p WHERE p.id IN (SELECT value FROM json_each(?3))
+     ON CONFLICT (program_id, person_id) DO UPDATE SET caller_id = excluded.caller_id`
+  ).bind(ids[0], caller, JSON.stringify(people)).run();
+  return json({ ok: true });
+});
+
+// ----- follow-up -----
+// Each program keeps a log of what happened with each person, and their status is worked out from it:
+// the latest answer wins. Until there is one, it is the latest attempt. A "will tell later" answer
+// gives way to an attempt made once its call-back time has come, so a call back that nobody
+// picked up shows as that, not as still due.
+
+const EVENT_COLUMNS = 'v.id, v.program_id, v.person_id, v.kind, v.follow_up_at, v.note, v.at, v.by_id, b.name AS by_name';
+
+// people is a JSON list of person ids; leave it out for the whole program.
+function recompute(db, programId, people) {
+  const mine = 'program_id = entries.program_id AND person_id = entries.person_id';
+  const attempt = `CASE t.kind WHEN 'call_missed' THEN 'missed' ELSE 'waiting' END`;
+  const tried = 't.id > a.id AND t.at >= a.follow_up_at';
+  // a is the latest answer, t the latest entry of any kind.
+  const fromAnswer = (pick) => `(SELECT ${pick} FROM events a JOIN events t ON t.id = (SELECT MAX(id) FROM events WHERE ${mine})
+      WHERE a.id = (SELECT MAX(id) FROM events WHERE ${mine} AND kind IN (${ANSWERS.map((k) => `'${k}'`).join(', ')})))`;
+  const sql = `UPDATE entries SET
+    status = COALESCE(
+      ${fromAnswer(`CASE WHEN a.kind <> 'later' THEN a.kind WHEN ${tried} THEN ${attempt} ELSE 'later' END`)},
+      (SELECT ${attempt} FROM events t WHERE t.id = (SELECT MAX(id) FROM events WHERE ${mine})),
+      'new'),
+    follow_up_at = ${fromAnswer(`CASE WHEN a.kind = 'later' AND NOT (${tried}) THEN a.follow_up_at END`)}
+    WHERE program_id = ?1`;
+  return people
+    ? db.prepare(`${sql} AND person_id IN (SELECT value FROM json_each(?2))`).bind(programId, people)
+    : db.prepare(sql).bind(programId);
+}
+
+async function snapshot(db, programId, people) {
+  const only = people ? ' AND v.person_id IN (SELECT value FROM json_each(?2))' : '';
+  const args = people ? [programId, people] : [programId];
+  const [entries, events] = await db.batch([
+    db.prepare(`SELECT v.person_id, v.caller_id, v.status, v.follow_up_at FROM entries v WHERE v.program_id = ?1${only}`).bind(...args),
+    db.prepare(`SELECT ${EVENT_COLUMNS} FROM events v LEFT JOIN people b ON b.id = v.by_id WHERE v.program_id = ?1${only} ORDER BY v.id`).bind(...args),
+  ]);
+  return { entries: entries.results, events: events.results };
+}
+
+// Admins record for anyone. Callers only for people assigned to them, until attendance is marked.
+route('POST', '/programs/:id/log', 'user', async ({ db, user, body, ids }) => {
+  const kind = oneOf(body.kind, LOGGABLE, 'That choice') || fail(400, 'Choose what happened.');
+  if (kind === 'attended' && !user.is_admin) fail(403, 'Only admins can mark attendance.');
+  const due = kind === 'later' ? Math.floor(Date.parse(body.follow_up_at) / 1000) * 1000 : null;
+  if (Number.isNaN(due)) fail(400, 'Choose when to call back.');
+  const list = Array.isArray(body.person_ids) ? [...new Set(body.person_ids.filter(Number.isInteger))] : [];
+  if (!list.length) fail(400, 'Choose at least one person.');
+  if (!(await db.prepare('SELECT 1 AS x FROM programs WHERE id = ?').bind(ids[0]).first())) fail(404, 'That program no longer exists.');
+  const people = JSON.stringify(list);
+  if (!user.is_admin) {
+    const { n } = await db.prepare(
+      `SELECT COUNT(*) AS n FROM entries WHERE program_id = ?1 AND caller_id = ?2 AND status <> 'attended' AND person_id IN (SELECT value FROM json_each(?3))`
+    ).bind(ids[0], user.id, people).first();
+    if (n !== list.length) fail(403, 'This person is no longer on your list, or is already marked as attended.');
+  }
+  // A second confirmation only means something from someone who has already said they are coming.
+  if (kind === 'reconfirmed') {
+    const { n } = await db.prepare(
+      `SELECT COUNT(*) AS n FROM entries WHERE program_id = ?1 AND status IN ('coming', 'reconfirmed') AND person_id IN (SELECT value FROM json_each(?2))`
+    ).bind(ids[0], people).first();
+    if (n !== list.length) fail(400, 'Only people who said they are coming can be reconfirmed.');
+  }
+  const [, added] = await db.batch([
+    db.prepare('INSERT OR IGNORE INTO entries (program_id, person_id) SELECT ?1, p.id FROM people p WHERE p.id IN (SELECT value FROM json_each(?2))').bind(ids[0], people),
+    db.prepare(
+      `INSERT INTO events (program_id, person_id, kind, follow_up_at, note, by_id)
+       SELECT ?1, p.id, ?3, ?4, ?5, ?6 FROM people p WHERE p.id IN (SELECT value FROM json_each(?2)) RETURNING id`
+    ).bind(ids[0], people, kind, due === null ? null : new Date(due).toISOString().replace('.000Z', 'Z'), text(body.note, 500), user.id),
+    recompute(db, ids[0], people),
+  ]);
+  return json({ event_ids: added.results.map((r) => r.id), ...(await snapshot(db, ids[0], people)) });
+});
+
+// Removes log entries. Callers can take back only what they recorded themselves.
+route('POST', '/programs/:id/undo', 'user', async ({ db, user, body, ids }) => {
+  const list = Array.isArray(body.event_ids) ? body.event_ids.filter(Number.isInteger) : [];
+  if (!list.length) fail(400, 'Nothing to remove.');
+  const own = user.is_admin ? '' :
+    ` AND by_id = ?3 AND person_id IN (SELECT person_id FROM entries WHERE program_id = ?1 AND caller_id = ?3 AND status <> 'attended')`;
+  const [removed] = await db.batch([
+    db.prepare(`DELETE FROM events WHERE program_id = ?1 AND id IN (SELECT value FROM json_each(?2))${own} RETURNING person_id`)
+      .bind(ids[0], JSON.stringify(list), ...(user.is_admin ? [] : [user.id])),
+    recompute(db, ids[0]),
+  ]);
+  if (!removed.results.length) fail(403, 'That can no longer be removed.');
+  return json(await snapshot(db, ids[0], JSON.stringify([...new Set(removed.results.map((r) => r.person_id))])));
+});
+// Sets or clears the note on a log entry. Callers only on entries they recorded themselves.
+route('POST', '/programs/:id/note', 'user', async ({ db, user, body, ids }) => {
+  const own = user.is_admin ? '' :
+    ` AND by_id = ?4 AND person_id IN (SELECT person_id FROM entries WHERE program_id = ?1 AND caller_id = ?4 AND status <> 'attended')`;
+  const changed = await db.prepare(`UPDATE events SET note = ?3 WHERE program_id = ?1 AND id = ?2${own} RETURNING person_id`)
+    .bind(ids[0], Number(body.event_id) || 0, text(body.note, 500), ...(user.is_admin ? [] : [user.id])).first();
+  if (!changed) fail(403, 'That can no longer be changed.');
+  return json(await snapshot(db, ids[0], JSON.stringify([changed.person_id])));
+});
+
+// ---------- entry point ----------
+
+async function handle(req, env) {
+  const url = new URL(req.url);
+  const db = env.DB;
+  const found = routes.filter((r) => r.pattern.test(url.pathname));
+  const match = found.find((r) => r.method === req.method);
+  if (!match) fail(found.length ? 405 : 404, 'Not found.');
+
+  let body = {};
+  if (req.method !== 'GET') {
+    const origin = req.headers.get('Origin');
+    if (origin && origin !== url.origin) fail(403, 'Request blocked.');
+    if (req.method !== 'DELETE') {
+      if (!(req.headers.get('Content-Type') || '').startsWith('application/json')) fail(415, 'Expected JSON.');
+      body = await req.json().catch(() => null);
+      if (!body || typeof body !== 'object') fail(400, 'Bad request.');
+    }
+  }
+  const user = await currentUser(req, db);
+  if (match.access !== 'public' && !user) fail(401, 'Please log in again.');
+  if (match.access === 'admin' && !user.is_admin) fail(403, 'Only admins can do this.');
+  const ids = url.pathname.match(match.pattern).slice(1).map(Number);
+  return match.handler({ req, env, db, user, body, ids });
+}
+
+export default {
+  async fetch(req, env) {
+    try {
+      return await handle(req, env);
+    } catch (e) {
+      if (e instanceof HttpError) return json({ error: e.message }, e.status);
+      console.error(e);
+      return json({ error: 'Something went wrong. Please try again.' }, 500);
+    }
+  },
+};
