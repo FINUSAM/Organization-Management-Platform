@@ -174,7 +174,7 @@ try {
     assert.equal((await caller('GET', '/my-calls')).data.rows.find((r) => r.id === 57).status, 'attended');
   });
   await check('caller is refused on every admin route', async () => {
-    for (const [m, p, b] of [['GET', '/people'], ['POST', '/people', {}], ['PUT', '/people/22', {}], ['DELETE', '/people/57'], ['PUT', '/people/22/access', { can_login: true, is_admin: true }], ['GET', '/people/57/history'], ['GET', '/programs'], ['POST', '/programs', {}], ['GET', '/programs/1'], ['PUT', '/programs/1', {}], ['DELETE', '/programs/1'], ['PUT', '/programs/1/entries', { person_ids: [57], caller_id: 22 }]]) assert.equal((await caller(m, p, b)).status, 403, m + p);
+    for (const [m, p, b] of [['GET', '/people'], ['POST', '/people', {}], ['PUT', '/people/22', {}], ['DELETE', '/people/57'], ['PUT', '/people/22/access', { can_login: true, is_admin: true }], ['GET', '/people/57/history'], ['GET', '/programs'], ['POST', '/programs', {}], ['GET', '/programs/1'], ['PUT', '/programs/1', {}], ['DELETE', '/programs/1'], ['PUT', '/programs/1/entries', { person_ids: [57], caller_id: 22 }], ['GET', '/responsibilities'], ['POST', '/responsibilities', {}], ['PUT', '/responsibilities/1', {}], ['DELETE', '/responsibilities/1'], ['GET', '/programs/1/team'], ['PUT', '/programs/1/team', {}]]) assert.equal((await caller(m, p, b)).status, 403, m + p);
   });
   await check('requests from another website are blocked', async () => {
     assert.equal((await admin('POST', '/programs', { name: 'x' }, { Origin: 'https://evil.example' })).status, 403);
@@ -220,6 +220,31 @@ try {
     assert.equal((await admin('DELETE', `/programs/${g.id}`)).status, 200);
     assert.equal((await admin('GET', `/programs/${g.id}`)).status, 404);
     assert.equal((await admin('GET', '/programs/1')).data.entries.length, 175);
+  });
+  await check('responsibilities: the list, and who has what in a program', async () => {
+    const list = async () => (await admin('GET', '/responsibilities')).data;
+    assert.deepEqual((await list()).map((r) => r.name), ['Convenor', 'Food', 'Delegation', 'Media']);
+    const added = await admin('POST', '/responsibilities', { name: ' Stage ' });
+    assert.equal(added.status, 201); assert.equal(added.data.name, 'Stage');
+    assert.equal((await admin('POST', '/responsibilities', { name: 'stage' })).status, 409);
+    assert.equal((await admin('POST', '/responsibilities', { name: ' ' })).status, 400);
+    assert.equal((await admin('PUT', `/responsibilities/${added.data.id}`, { name: 'Food' })).status, 409);
+    assert.equal((await admin('PUT', `/responsibilities/${added.data.id}`, { name: 'Stage and sound' })).data.name, 'Stage and sound');
+    assert.equal((await admin('PUT', '/responsibilities/999', { name: 'X' })).status, 404);
+    const food = (await list()).find((r) => r.name === 'Food').id, stage = added.data.id;
+    const give = (responsibility_id, person_id, on = true, program = 1) => admin('PUT', `/programs/${program}/team`, { responsibility_id, person_id, on });
+    await give(food, 57); await give(food, 82); await give(food, 57);
+    const team = (await give(stage, 57)).data.roles;
+    assert.deepEqual(team.map((r) => [r.responsibility_id, r.person_id]).sort(), [[food, 57], [food, 82], [stage, 57]].sort());
+    for (const [r, p, program] of [[999, 57, 1], [food, 999999, 1], [food, 57, 999]]) assert.equal((await give(r, p, true, program)).status, 404);
+    const page = (await admin('GET', '/programs/1/team')).data;
+    assert.equal(page.name, (await admin('GET', '/programs/1')).data.name); assert.equal(page.roles.length, 3);
+    assert.equal(page.responsibilities.find((r) => r.id === food).used, 2);
+    assert.equal((await give(food, 82, false)).data.roles.length, 2);
+    assert.equal((await admin('DELETE', `/responsibilities/${stage}`)).status, 200);
+    assert.deepEqual((await admin('GET', '/programs/1/team')).data.roles, [{ responsibility_id: food, person_id: 57 }]);
+    assert.equal((await anon('GET', '/responsibilities')).status, 401);
+    await give(food, 57, false);
   });
   await check('password guessing is stopped', async () => {
     let last; for (let i = 0; i < 9; i++) last = await anon('POST', '/login', { phone: '+919000000000', password: 'guess' + i });

@@ -307,6 +307,59 @@ route('PUT', '/programs/:id/entries', 'admin', async ({ db, body, ids }) => {
   return json({ ok: true });
 });
 
+// ----- responsibilities -----
+
+const RESPONSIBILITIES = `SELECT r.id, r.name, (SELECT COUNT(*) FROM program_roles x WHERE x.responsibility_id = r.id) AS used
+  FROM responsibilities r ORDER BY r.sort_order, r.id`;
+const readResponsibility = (body) => text(body.name, 60) || fail(400, 'Enter a name.');
+const nameTaken = (e, name) => (/UNIQUE/i.test(e.message) ? fail(409, `There is already one called ${name}.`) : Promise.reject(e));
+
+route('GET', '/responsibilities', 'admin', async ({ db }) => json((await db.prepare(RESPONSIBILITIES).all()).results));
+
+// A new one goes to the end of the list.
+route('POST', '/responsibilities', 'admin', async ({ db, body }) => {
+  const name = readResponsibility(body);
+  const row = await db.prepare(
+    'INSERT INTO responsibilities (name, sort_order) VALUES (?, (SELECT COALESCE(MAX(sort_order), 0) + 1 FROM responsibilities)) RETURNING id, name, 0 AS used'
+  ).bind(name).first().catch((e) => nameTaken(e, name));
+  return json(row, 201);
+});
+
+route('PUT', '/responsibilities/:id', 'admin', async ({ db, body, ids }) => {
+  const name = readResponsibility(body);
+  const row = await db.prepare('UPDATE responsibilities SET name = ? WHERE id = ? RETURNING id, name').bind(name, ids[0]).first().catch((e) => nameTaken(e, name));
+  return json(row || fail(404, 'That responsibility no longer exists.'));
+});
+
+// Also takes it away from everyone who had it, in every program.
+route('DELETE', '/responsibilities/:id', 'admin', async ({ db, ids }) => {
+  await db.prepare('DELETE FROM responsibilities WHERE id = ?').bind(ids[0]).run();
+  return json({ ok: true });
+});
+
+const roles = async (db, programId) =>
+  (await db.prepare('SELECT responsibility_id, person_id FROM program_roles WHERE program_id = ?').bind(programId).all()).results;
+
+route('GET', '/programs/:id/team', 'admin', async ({ db, ids }) => {
+  const program = await db.prepare('SELECT id, name, date FROM programs WHERE id = ?').bind(ids[0]).first() || fail(404, 'That program no longer exists.');
+  return json({ ...program, responsibilities: (await db.prepare(RESPONSIBILITIES).all()).results, roles: await roles(db, ids[0]) });
+});
+
+// on true gives the person the responsibility in this program, false takes it away.
+route('PUT', '/programs/:id/team', 'admin', async ({ db, body, ids }) => {
+  const found = await db.prepare(
+    'SELECT (SELECT 1 FROM programs WHERE id = ?1) AS program, (SELECT 1 FROM responsibilities WHERE id = ?2) AS responsibility, (SELECT 1 FROM people WHERE id = ?3) AS person'
+  ).bind(ids[0], Number(body.responsibility_id) || 0, Number(body.person_id) || 0).first();
+  if (!found.program) fail(404, 'That program no longer exists.');
+  if (!found.responsibility) fail(404, 'That responsibility no longer exists.');
+  if (!found.person) fail(404, 'That person is no longer in the register.');
+  await db.prepare(body.on
+    ? 'INSERT OR IGNORE INTO program_roles (program_id, responsibility_id, person_id) VALUES (?, ?, ?)'
+    : 'DELETE FROM program_roles WHERE program_id = ? AND responsibility_id = ? AND person_id = ?'
+  ).bind(ids[0], body.responsibility_id, body.person_id).run();
+  return json({ roles: await roles(db, ids[0]) });
+});
+
 // ----- follow-up -----
 // Each program keeps a log of what happened with each person, and their status is worked out from it:
 // the latest answer wins. Until there is one, it is the latest attempt. A "will tell later" answer
