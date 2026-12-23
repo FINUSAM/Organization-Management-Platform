@@ -121,6 +121,16 @@ textarea { min-height: 5.5rem; resize: vertical; }
 .tag { font-size: .85rem; color: var(--muted); white-space: nowrap; }
 .col, .thead { display: none; }
 .listhead .side { display: flex; align-items: center; gap: .9rem; }
+.team { display: grid; gap: 2rem; align-items: start; }
+.dutyhead { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding-bottom: .6rem; border-bottom: 1px solid var(--line); }
+.dutyhead h2 { font-size: 1.2rem; }
+.holder { display: flex; align-items: center; gap: .6rem; min-height: 4.25rem; padding: .5rem 0; border-bottom: 1px solid var(--line); }
+.holder .who { flex: 1; min-width: 0; display: grid; gap: .1rem; }
+.holder .who small { color: var(--muted); font-size: .875rem; }
+.holder [data-remove] { background: none; color: var(--muted); margin-right: -.6rem; }
+.nobody { padding: .9rem 0; border-bottom: 1px solid var(--line); }
+.duties .side { display: flex; gap: .9rem; flex: none; } .duties .link { color: var(--muted); }
+.addline { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .5rem; } .addline .error { grid-column: 1 / -1; }
 .callhead { display: flex; align-items: flex-end; justify-content: space-between; gap: 1rem; }
 .callhead .side { display: flex; gap: .9rem; flex: none; }
 .callhead .link { color: var(--muted); margin-bottom: -.6rem; }
@@ -234,6 +244,7 @@ hr { border: 0; border-top: 1px solid var(--line); width: 100%; margin: .4rem 0;
 /* ---------- desktop: sidebar, larger type, full-width tables ---------- */
 @media (min-width: 1024px) {
   html { font-size: 106.25%; }
+  .team { grid-template-columns: repeat(auto-fill, minmax(18rem, 1fr)); gap: 2.5rem 3rem; }
   :root { --pad: 0rem; --bar: 0rem; }
   #app:has(.nav) { display: grid; grid-template-columns: 15rem minmax(0, 1fr); }
   .nav { position: sticky; top: 0; inset: 0 auto auto; height: 100dvh; flex-direction: column; gap: .2rem; padding: 2rem 1rem 1.25rem; border: 0; border-right: 1px solid var(--line); }

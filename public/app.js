@@ -44,6 +44,7 @@ const ICONS = {
   more: '<path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="3"/>',
   check: '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
   checks: '<path d="m2 12.5 4.5 4.5L15 8M11.5 15.5 13 17l9.5-9.5"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
   down: '<path d="m6 9 6 6 6-6"/>',
   up: '<path d="m6 15 6-6 6 6"/>',
   swap: '<path d="M7 4 3 8l4 4M3 8h14M17 12l4 4-4 4M21 16H7"/>',
@@ -222,11 +223,13 @@ function setup() {
 
 function account() {
   dialog(`${dialogHead(me.name, me.is_admin ? 'Admin' : 'Caller')}
+    ${me.is_admin ? `<section><h3>Settings</h3><div class="menu"><button data-duties><span class="grow">Responsibilities</span>${icon('next')}</button></div></section><h3>Password</h3>` : ''}
     <form class="grid2"><label class="field wide">Current password<input name="current" type="password" autocomplete="current-password" required></label>
     <label class="field wide">New password (at least 8 characters)<input name="password" type="password" minlength="8" autocomplete="new-password" required></label>
     <p class="error wide" role="alert"></p><div class="actions wide"><button class="btn" type="button" data-out>Log out</button><button class="btn primary">Change password</button></div></form>`,
   (d, close) => {
     onSubmit($('form', d), async (f) => { await api('POST', '/password', f); close(); toast('Password changed'); });
+    if (me.is_admin) $('[data-duties]', d).onclick = async () => { close(); await responsibilitiesDialog(); if (location.hash.startsWith('#/team/')) go(); };
     $('[data-out]', d).onclick = async () => { try { await api('POST', '/logout', {}); } catch (e) { return toast(e.message); } close(); me = null; signIn(); };
   });
 }
@@ -305,7 +308,7 @@ function wireTools(f, defs, changed) {
   return relabel;
 }
 
-const screens = { programs: programsScreen, program: programScreen, calls: callsScreen, people: peopleScreen, logins: loginsScreen, overview: overviewScreen };
+const screens = { programs: programsScreen, program: programScreen, team: teamScreen, calls: callsScreen, people: peopleScreen, logins: loginsScreen, overview: overviewScreen };
 let visit = 0;
 
 async function go() {
@@ -530,6 +533,11 @@ function followSheet(ctx, queue, first) {
   }, 'side');
 }
 
+// The top of both of a program's pages: its name and date, and the switch between them.
+const programHead = (program, page) => `<div><a class="back" href="#/programs">${icon('back')}Programs</a><div class="head"><div><h1>${esc(program.name)}</h1><p class="muted">${showDate(program.date)}</p></div>
+      ${page === 'program' ? `<button class="btn square" id="more" aria-label="More">${icon('more')}</button>` : ''}</div></div>
+    <nav class="switch" aria-label="Program">${[['program', 'Follow-up'], ['team', 'Responsibilities']].map(([k, label]) => `<a href="#/${k}/${program.id}"${k === page ? ' aria-current="page"' : ''}>${label}</a>`).join('')}</nav>`;
+
 async function programScreen(id, current) {
   const [program] = await Promise.all([api('GET', `/programs/${id}`), loadPeople()]);
   if (!current()) return;
@@ -557,8 +565,7 @@ async function programScreen(id, current) {
     const ids = [...new Set([...entries.values()].map((e) => e.caller_id).filter(Boolean))];
     return [['none', 'Not assigned'], ...ids.map((i) => [String(i), nameOf(i)]).sort((a, b) => a[1].localeCompare(b[1]))];
   };
-  frame('programs', `<div><a class="back" href="#/programs">${icon('back')}Programs</a><div class="head"><div><h1>${esc(program.name)}</h1><p class="muted">${showDate(program.date)}</p></div>
-      <button class="btn square" id="more" aria-label="More">${icon('more')}</button></div></div>
+  frame('programs', `${programHead(program, 'program')}
     <div id="bar"></div>
     ${tools(defs, '<div class="chips" id="counts" role="group" aria-label="Filter by status"></div>')}
     <div class="listhead"><label class="check"><input class="tick" type="checkbox" id="all" aria-label="Select everyone shown"><span id="shown"></span></label><span class="side"><button class="link" id="sort">Sort</button><button class="link" id="select">Select</button></span></div>
@@ -711,6 +718,77 @@ function textDialog(text) {
     };
     if (navigator.share) $('[data-share]', d).onclick = () => navigator.share({ text }).catch(() => {});
   });
+}
+
+// ---------- responsibilities ----------
+
+const nameForm = (title, value, save) => dialog(`${dialogHead(title)}<form class="grid2"><label class="field wide">Name<input name="name" maxlength="60" value="${esc(value)}" required></label>
+    <p class="error wide" role="alert"></p><div class="actions wide"><button class="btn" type="button" data-close>Cancel</button><button class="btn primary">Save</button></div></form>`,
+  (d, close) => { onSubmit($('form', d), async (f) => close(await save(f))); $('input', d).select(); });
+
+// The admin's list of what people can be put in charge of. It is the same list in every program.
+function responsibilitiesDialog() {
+  return dialog(`${dialogHead('Responsibilities', 'What people can be put in charge of. The same list is used in every program.')}
+    <div class="duties"><p class="muted">Loading…</p></div>
+    <form class="addline"><input name="name" maxlength="60" placeholder="Add another, such as Stage" aria-label="New responsibility" required><button class="btn primary">Add</button><p class="error" role="alert"></p></form>`, async (d) => {
+    let list = [];
+    const draw = () => {
+      $('.duties', d).innerHTML = list.map((r) => `<div class="history"><span class="name">${esc(r.name)}</span><span class="side"><button class="link" data-rename="${r.id}">Rename</button><button class="link" data-delete="${r.id}">Delete</button></span></div>`).join('') || '<p class="muted">None yet. Add the first one below.</p>';
+    };
+    onSubmit($('form', d), async (f) => { list.push(await api('POST', '/responsibilities', f)); $('form input', d).value = ''; draw(); });
+    $('.duties', d).onclick = async (e) => {
+      const b = e.target.closest('button'); if (!b) return;
+      const r = list.find((x) => x.id === Number(b.dataset.rename || b.dataset.delete));
+      if (b.dataset.rename) { const saved = await nameForm('Rename', r.name, (f) => api('PUT', `/responsibilities/${r.id}`, f)); if (saved) r.name = saved.name; return draw(); }
+      const n = r.used, text = n ? `${n === 1 ? 'One person has' : n + ' people have'} it in a program. They will lose it.` : 'Nobody has it in any program.';
+      if (!(await confirmDialog(`Delete ${r.name}?`, text, 'Delete'))) return;
+      try { await api('DELETE', `/responsibilities/${r.id}`); list = list.filter((x) => x !== r); draw(); } catch (err) { toast(err.message); }
+    };
+    try { list = await api('GET', '/responsibilities'); draw(); } catch (err) { $('.duties', d).innerHTML = `<p class="error">${esc(err.message)}</p>`; }
+  });
+}
+
+// Who is in charge of what in one program. Any number of people can share a responsibility.
+async function teamScreen(id, current) {
+  const [team] = await Promise.all([api('GET', `/programs/${id}/team`), loadPeople()]);
+  if (!current()) return;
+  const duties = team.responsibilities;
+  let roles = team.roles;
+  frame('programs', `${programHead(team, 'team')}
+    <div class="listhead"><span id="filled"></span><span class="side"><button class="link" id="text">Export</button><button class="link" id="manage">Edit list</button></span></div>
+    <div class="team" id="team"></div>`);
+  const holders = (rid) => roles.filter((x) => x.responsibility_id === rid).map((x) => people.find((p) => p.id === x.person_id)).filter(Boolean).sort((a, b) => a.name.localeCompare(b.name));
+  const draw = () => {
+    const open = duties.filter((r) => !holders(r.id).length).length;
+    $('#filled').textContent = !duties.length ? '' : open ? `${open} of ${duties.length} still open` : 'All assigned';
+    $('#text').hidden = !roles.length;
+    $('#team').innerHTML = duties.map((r) => {
+      const who = holders(r.id);
+      return `<section class="duty" data-r="${r.id}"><div class="dutyhead"><h2>${esc(r.name)}</h2><button class="btn" data-add aria-label="Add person to ${esc(r.name)}">${icon('plus')}Add</button></div>
+        ${who.map((p) => `<div class="holder" data-p="${p.id}"><span class="who"><span class="name">${esc(p.name)}</span><small>${esc(p.unit)}</small></span><span class="reach">${contactButtons(p)}</span>
+          <button class="btn square" data-remove aria-label="Remove ${esc(p.name)} from ${esc(r.name)}">${icon('close')}</button></div>`).join('') || '<p class="muted nobody">Nobody yet</p>'}</section>`;
+    }).join('') || '<div class="empty"><p>No responsibilities in the list yet.</p><p><button class="btn" data-manage>Add some</button></p></div>';
+  };
+  const set = async (rid, pid, on) => {
+    try { roles = (await api('PUT', `/programs/${id}/team`, { responsibility_id: rid, person_id: pid, on })).roles; draw(); return true; } catch (e) { toast(e.message); }
+  };
+  const manage = async () => { await responsibilitiesDialog(); if (current()) go(); };
+  $('#manage').onclick = manage;
+  $('#text').onclick = () => textDialog([team.name, 'Responsibilities', ...duties.map((r) => [holders(r.id), r]).filter(([who]) => who.length).map(([who, r]) => `\n${r.name}:\n${who.map((p) => p.name).join('\n')}`)].join('\n'));
+  $('#team').onclick = async (e) => {
+    if (e.target.closest('[data-manage]')) return manage();
+    const section = e.target.closest('.duty'); if (!section) return;
+    const r = duties.find((x) => x.id === Number(section.dataset.r));
+    if (e.target.closest('[data-add]')) {
+      const has = new Set(holders(r.id).map((p) => p.id));
+      const picked = await pickPerson({ title: r.name, note: 'Who will take this on?', list: people.filter((p) => !has.has(p.id)).sort(byTier) });
+      if (picked) await set(r.id, picked.id, true);
+    } else if (e.target.closest('[data-remove]')) {
+      const p = people.find((x) => x.id === Number(e.target.closest('.holder').dataset.p));
+      if (await set(r.id, p.id, false)) toast(`${p.name} removed from ${r.name}`, 'Undo', () => set(r.id, p.id, true));
+    }
+  };
+  draw();
 }
 
 async function callsScreen(_, current) {
