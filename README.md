@@ -1,14 +1,150 @@
-# New Mahe Cadres
+# Organization Management Platform
 
-Replaces the cadre Excel: people, logins, and program follow-up. One Cloudflare Worker (`src/`), static screens (`public/`), one D1 database (`migrations/`).
+A simple web app for keeping an organization's member list and following up with members before a program or event.
 
-- `npm run seed` turns `../New_Mahe_Area_Members.xlsx` into `data/seed.sql`. It is for the first import into an empty database only.
-- `npm run db:local`, then `npx wrangler d1 execute cadres --local --file data/seed.sql`, then `npm run dev` runs it on this computer.
-- `npm test` checks the API on a throwaway database and compares every figure with the Excel's Summary sheet. It logs in as the person whose phone number is `TEST_ADMIN_PHONE` in `.dev.vars`.
-- `npm run deploy` publishes changes (run `npx wrangler login` once first). Never run the seed against the live database: once it is in use, the app is the master copy.
+It is built for phones first, with a larger layout on desktop, and runs on Cloudflare's free plan.
 
-Follow-up is a log, not a field. Each call attempt or answer is a row in `events`; `entries.status` and `entries.follow_up_at` are worked out from it by `recompute` in `src/worker.js` (the rule is written above that function). To add something that can be recorded, add it to `KIND` in `public/app.js`, to `LOGGABLE` in the worker, and to the `CHECK` on `events.kind` in a new migration.
+## Features
 
-Two rules worth knowing: `reconfirmed` is a second confirmation and is only accepted for someone whose status is already `coming`; tier `T` (here for now) needs `people.available_until`, and once that date has passed the people list moves the person back to tier `G` when it is next read.
+- **People** — one register of members with unit, type, tier, phone and notes. Search, filter, sort and export it.
+- **Logins** — members sign in with their phone number and a password. There are two roles: admin and caller.
+- **Programs** — create a program and every member is added to it automatically.
+- **Follow-up** — record what happened with one tap: messaged, called but no answer, will tell later, coming, reconfirmed, not coming, attended. The app works out each person's status from this history.
+- **Call-backs** — when someone says "I'll tell you later", set a time. They show up under "Due now" when it arrives.
+- **My calls** — each caller sees only the people assigned to them, with Call and WhatsApp buttons.
+- **Responsibilities** — put people in charge of things in a program, such as convenor, food, delegation or media. Admins can add more to the list at any time.
+- **Overview** — live counts of members by unit, type, tier and status.
+- **Export** — download lists as a spreadsheet (.xlsx), or copy them as plain text to share in a chat.
 
-`data/` and `.dev.vars` hold personal data and secrets. Do not commit or share them. `.dev.vars.example` lists what `.dev.vars` needs.
+## Roles
+
+| Role | Can do |
+| --- | --- |
+| Admin | Everything: people, logins, programs, assigning callers, responsibilities, settings |
+| Caller | See the people assigned to them and record how each call went |
+
+## Tech stack
+
+| Part | Technology |
+| --- | --- |
+| API | [Cloudflare Workers](https://developers.cloudflare.com/workers/) |
+| Database | [Cloudflare D1](https://developers.cloudflare.com/d1/) (SQLite) |
+| Screens | Plain HTML, CSS and JavaScript. No framework and no build step |
+
+## Getting started
+
+You need [Node.js](https://nodejs.org) 20 or newer.
+
+1. Install the dependencies.
+
+   ```sh
+   npm install
+   ```
+
+2. Create your local settings file, then open `.dev.vars` and set `SETUP_CODE` to any code you like.
+
+   ```sh
+   cp .dev.vars.example .dev.vars
+   ```
+
+3. Create the local database.
+
+   ```sh
+   npm run db:local
+   ```
+
+4. Add yourself as the first person, so you have someone to log in as.
+
+   ```sh
+   npx wrangler d1 execute cadres --local --command "INSERT INTO people (name, phone, unit, type) VALUES ('Your Name', '+919876543210', 'Main', 'Member')"
+   ```
+
+5. Start the app.
+
+   ```sh
+   npm run dev
+   ```
+
+6. Open http://localhost:8787. Enter your setup code and the phone number from step 4, and choose a password. You are now the admin.
+
+The setup code works only once, for the first admin. After that, admins add other logins from the People page.
+
+Tiers are optional labels for grouping members. None are created by default; add your own to the `tiers` table.
+
+## Deploying
+
+You need a free [Cloudflare account](https://dash.cloudflare.com/sign-up).
+
+1. Sign in.
+
+   ```sh
+   npx wrangler login
+   ```
+
+2. Create the database, then copy the `database_id` it prints into `wrangler.jsonc`.
+
+   ```sh
+   npx wrangler d1 create cadres
+   ```
+
+3. Create the tables.
+
+   ```sh
+   npx wrangler d1 migrations apply cadres --remote
+   ```
+
+4. Set the one-time setup code.
+
+   ```sh
+   npx wrangler secret put SETUP_CODE
+   ```
+
+5. Publish.
+
+   ```sh
+   npm run deploy
+   ```
+
+Then add the first person and create the admin login the same way as in "Getting started", using `--remote` instead of `--local`.
+
+## Project structure
+
+| Path | What it holds |
+| --- | --- |
+| `src/` | The API: logins, people, programs, follow-up and responsibilities |
+| `public/` | The screens: one HTML page, one stylesheet and one script |
+| `migrations/` | Database changes, applied in order |
+| `test/` | API tests |
+| `scripts/` | A helper for importing an existing member list |
+| `wrangler.jsonc` | Cloudflare configuration |
+
+## How follow-up works
+
+Follow-up is stored as a history, not as a single field. Every attempt or answer is saved as an event, and a person's status is worked out from their events:
+
+- The latest answer wins.
+- A call-back gives way to the next attempt made at or after its time.
+- Removing an event steps the status back to what it was before.
+
+The rule lives in `recompute` in `src/worker.js`.
+
+## Tests
+
+```sh
+npm test
+```
+
+The tests start the real app on a temporary database and check the API from end to end.
+
+For now they also need a private member list that is not part of this repository, so they run only on the maintainer's computer.
+
+## Security and privacy
+
+- Passwords are stored hashed, never as plain text.
+- Repeated wrong passwords are blocked for a while.
+- Callers can only read the people assigned to them.
+- Member data and secrets are never committed. Keep `.dev.vars` and the `data/` folder out of version control.
+
+## Contributing
+
+Issues and pull requests are welcome. Please never include real member data in an issue, a commit or a screenshot.
