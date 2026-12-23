@@ -1,0 +1,10 @@
+{
+  "name": "cadres",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-12-01",
+  "assets": { "directory": "./public", "not_found_handling": "single-page-application", "run_worker_first": ["/api/*"] },
+  "d1_databases": [
+    { "binding": "DB", "database_name": "cadres", "database_id": "8a18a48b-33b5-406e-ae9d-77fe1766297e", "migrations_dir": "migrations" }
+  ],
+  "observability": { "enabled": true }
+}

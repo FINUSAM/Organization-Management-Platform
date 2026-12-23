@@ -1,0 +1,7 @@
+# Copy to .dev.vars and fill in. Never commit .dev.vars.
+# One-time code for creating the first admin login on this computer.
+SETUP_CODE=
+# Password of the local admin login, if you want it noted here.
+DEV_ADMIN_PASSWORD=
+# Phone number of someone in the register; npm test sets up the admin login as them.
+TEST_ADMIN_PHONE=

@@ -1,0 +1,16 @@
+{
+  "name": "new-mahe-cadres",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "seed": "node scripts/make-seed.mjs ../New_Mahe_Area_Members.xlsx data/seed.sql",
+    "db:local": "wrangler d1 migrations apply cadres --local",
+    "dev": "wrangler dev --port 8787",
+    "deploy": "wrangler deploy",
+    "test": "node test/api.test.mjs"
+  },
+  "devDependencies": {
+    "exceljs": "^4.4.0",
+    "wrangler": "^4.172.1"
+  }
+}
