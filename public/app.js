@@ -82,16 +82,31 @@ function loggedOut() { offline.lock(); me = null; signIn(); }
 
 // What every screen uses to read and change things. Without a connection, reading gives the copy saved on
 // this device, and the changes offline.js knows how to keep are queued and answered as the server would.
+// One-tap changes do not wait for the server: they are kept, shown at once, and sent straight after.
+// Anything typed into a form still waits, so a mistake in it is shown in the form.
+const AT_ONCE = ['log', 'undo', 'note', 'assign', 'team', 'needed', 'agenda-order'];
+const WAITED = 4000; // how long a change has to sit unsent before it is worth telling anyone
+let reader = null, changedElsewhere = false;
 async function api(method, path, body) {
-  if (syncing) await syncing;
-  const get = method === 'GET', kind = !get && me ? offline.kindOf(method, path) : null, id = kind && crypto.randomUUID();
+  const get = method === 'GET';
+  if (get && reader) return reader(path);
+  const kind = !get && me ? offline.kindOf(method, path) : null, id = kind && crypto.randomUUID();
+  const keep = () => {
+    // A kept entry carries the time it was made, so it lands in the right place in the history.
+    const out = kind && offline.queue(kind, method, path, kind.type === 'log' ? { ...body, at: offline.now() } : body, id);
+    if (out) setTimeout(drawSync, WAITED + 500);
+    return out;
+  };
   const later = () => {
-    // An entry kept for later carries the time it was made, so it lands in the right place in the history.
-    if (kind?.type === 'log') body = { ...body, at: offline.now() };
-    const out = kind && offline.queue(kind, method, path, body, id);
+    const out = keep();
     if (!out) throw new Error(kind ? 'No connection. Check your internet and try again.' : 'This needs a connection. Try again when you are back online.');
     return out;
   };
+  if (kind && AT_ONCE.includes(kind.type)) {
+    const out = keep();
+    if (out) { sync(); return out; }
+  }
+  if (syncing) await syncing;
   // Changes made earlier go first, so they reach the server in the order they were made.
   if (kind && offline.pending().length) { await sync(); if (offline.pending().length) return later(); }
   let res;
@@ -109,6 +124,8 @@ async function api(method, path, body) {
   if (!res.ok) throw Object.assign(new Error(data.error || 'Something went wrong.'), { status: res.status });
   if (get && me && path !== '/me') { offline.save(path, data); return offline.overlay(path, data); }
   if (kind) offline.landed(kind, body, data);
+  // Anything else that changed the server (a new program, a deleted person) leaves the saved pages behind it.
+  else if (!get && me) changedElsewhere = true;
   return data;
 }
 
@@ -117,14 +134,24 @@ let syncing = null;
 const changes = (n) => `${n} change${n === 1 ? '' : 's'}`;
 function sync() {
   if (!me || !offline.pending().length) return Promise.resolve();
-  const before = offline.problems().length;
+  const before = offline.problems().length, waited = offline.pending().some(old);
+  let more = false;
   return syncing ||= offline.flush(request).then((r) => {
     if (r.stop === 'login') return loggedOut();
     const bad = offline.problems().length - before;
-    if (bad > 0) toast(`${changes(bad)} could not be saved`, 'See', syncDialog);
-    else if (r.sent) toast(`${changes(r.sent)} sent`);
-  }).finally(() => { syncing = null; drawSync(); });
+    more = !r.stop;
+    if (bad > 0) {
+      toast(`${changes(bad)} could not be saved`, 'See', syncDialog);
+      // The page was showing the change as done; put back what the server really has.
+      go();
+    } else if (r.sent && waited) toast(`${changes(r.sent)} sent`);
+  }).finally(() => {
+    syncing = null; drawSync();
+    // A change made in the last moment of that run would otherwise sit until the next check.
+    if (more && offline.pending().length) setTimeout(sync, 0);
+  });
 }
+const old = (op) => Date.now() - (op.queued || 0) > WAITED;
 // Looks for the connection again, and sends anything waiting once it is back.
 async function check() {
   if (!me) return;
@@ -143,9 +170,10 @@ function drawSync() {
   const el = $('#sync');
   if (!el || !me) return;
   const n = offline.pending().length, bad = offline.problems().length;
-  const text = offline.sending() ? `Sending ${changes(n)}…`
-    : !online ? (n ? `Offline · ${changes(n)} will be sent when the connection is back` : 'Offline · showing what was saved on this device')
-    : n ? `${changes(n)} waiting to be sent` : '';
+  // A tap that is on its way to the server is not news. Only say so once something has had to wait.
+  const stuck = offline.pending().some(old);
+  const text = !online ? (n ? `Offline · ${changes(n)} will be sent when the connection is back` : 'Offline · showing what was saved on this device')
+    : !stuck ? '' : offline.sending() ? `Sending ${changes(n)}…` : `${changes(n)} waiting to be sent`;
   el.hidden = !text && !bad;
   el.classList.toggle('bad', bad > 0);
   el.innerHTML = `<span class="grow">${esc([bad && `${changes(bad)} could not be saved`, text].filter(Boolean).join(' · '))}</span>${icon('next')}`;
@@ -297,10 +325,10 @@ function onSubmit(form, fn) {
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     const button = $('button.primary', form), error = $('.error', form);
-    button.disabled = true; error.textContent = '';
+    button.disabled = true; button.setAttribute('aria-busy', 'true'); error.textContent = '';
     try { await fn(Object.fromEntries(new FormData(form))); }
     catch (err) { error.textContent = err.message; }
-    finally { button.disabled = false; }
+    finally { button.disabled = false; button.removeAttribute('aria-busy'); }
   });
 }
 
@@ -429,19 +457,78 @@ function wireTools(f, defs, changed) {
 }
 
 const screens = { programs: programsScreen, program: programScreen, team: teamScreen, agenda: agendaScreen, calls: callsScreen, people: peopleScreen, logins: loginsScreen, overview: overviewScreen };
-let visit = 0;
+let visit = 0, shown = null, touched = false;
+for (const type of ['pointerdown', 'keydown', 'wheel', 'touchstart']) addEventListener(type, () => { touched = true; }, { capture: true, passive: true });
+const MISSING = Symbol('not saved on this device');
+const PLACEHOLDER = '<div class="wait" role="status" aria-label="Loading"><span></span><span></span><span></span><span></span><span></span><span></span></div>';
 
+// Shows the screen the address asks for. It never waits before changing what is on screen: the copy kept on
+// this device is drawn at once (or a placeholder when there is none), and the server's copy follows.
 async function go() {
   if (!me) return;
   $$('dialog').forEach((d) => d.close());
+  shown = location.hash;
   const [, name = '', id] = location.hash.split('/');
   const screen = me.is_admin ? (Object.hasOwn(screens, name) ? name : 'programs') : 'calls';
-  const mine = ++visit;
-  if (!$('main')) frame(screen, '<p class="empty">Loading…</p>');
-  try { await screens[screen](Number(id), () => mine === visit); }
-  catch (e) { if (me && mine === visit) frame(screen, `<div class="empty"><p>${esc(e.message)}</p><p><button class="btn" id="retry">Try again</button></p></div>`), ($('#retry').onclick = go); }
-  if (mine === visit) window.scrollTo(0, 0);
+  const mine = ++visit, current = () => mine === visit, draw = () => screens[screen](Number(id), current);
+  // Reads only what is kept here, and notes what was read so it can be compared with the server's copy.
+  const used = new Map();
+  const fromHere = async () => {
+    reader = (path) => {
+      const text = offline.raw(path);
+      if (!text) throw MISSING;
+      used.set(path, text);
+      return offline.overlay(path, JSON.parse(text));
+    };
+    try { await draw(); return true; } catch { return false; } finally { reader = null; }
+  };
+  const fresh = changedElsewhere;
+  changedElsewhere = false;
+  const instant = !fresh && await fromHere();
+  if (!current()) return;
+  if (!instant) frame(screen, PLACEHOLDER);
+  window.scrollTo(0, 0);
+  touched = false;
+  try {
+    if (!instant) return void await draw();
+    await Promise.all([...used.keys()].map((path) => api('GET', path)));
+    if (!current() || [...used].every(([path, text]) => offline.raw(path) === text)) return;
+    // The server had something newer. Redraw, unless they have already started using what is there.
+    if (touched || $('dialog[open]')) return toast('Newer changes are available', 'Show', async () => go());
+    await fromHere();
+  } catch (e) {
+    if (me && current()) frame(screen, `<div class="empty"><p>${esc(e.message)}</p><p><button class="btn" id="retry">Try again</button></p></div>`), ($('#retry').onclick = () => go());
+  }
 }
+
+// Back undoes "going into" something. It never retraces every tab that was looked at: moving between the
+// main screens, or between a program's pages, replaces the current step, and only opening a program adds one.
+const depth = (hash) => (/^#\/(program|team|agenda)\//.test(hash) ? 1 : 0);
+let landing = null;
+function visitHash(to) {
+  const from = location.hash;
+  if (to === from) return go();
+  if (depth(to) > depth(from)) history.pushState({ inside: true }, '', to);
+  else if (depth(to) === depth(from)) history.replaceState(history.state, '', to);
+  // Coming back out: step back over the program when the screen under it is one of ours, then land where asked.
+  else if (history.state?.inside) { landing = to; return history.back(); }
+  else history.replaceState(null, '', to);
+  go();
+}
+function moved() {
+  if (landing) {
+    const to = landing;
+    landing = null;
+    if (location.hash !== to) history.replaceState(history.state, '', to);
+  }
+  if (location.hash !== shown) go();
+}
+document.addEventListener('click', (e) => {
+  const a = e.target.closest('a[href^="#/"]');
+  if (!a || e.defaultPrevented || e.button || e.metaKey || e.ctrlKey || e.shiftKey) return;
+  e.preventDefault();
+  visitHash(a.getAttribute('href'));
+});
 
 async function start() {
   const r = await api('GET', '/me');
@@ -482,7 +569,7 @@ async function programsScreen(_, current) {
   frame('programs', `<div class="head"><h1>Programs</h1><button class="btn primary" id="new">New program</button></div>
     ${items ? `<div class="programs">${items}</div>` : '<p class="empty">No programs yet. Create one and everyone in the register is ready to be called.</p>'}`);
   drawBars(app);
-  $('#new').onclick = async () => { const p = await programForm(); if (p) location.hash = `#/program/${p.id}`; };
+  $('#new').onclick = async () => { const p = await programForm(); if (p) visitHash(`#/program/${p.id}`); };
 }
 
 function programForm(p) {
@@ -841,7 +928,7 @@ async function programScreen(id, current) {
     const todo = await dialog(`${dialogHead(program.name)}<div class="menu"><button data-do="edit"><span class="grow">Edit name or date</span>${icon('next')}</button><button data-do="export"><span class="grow">Download Excel</span><span class="muted">${plural(visible().length)}</span></button></div>`,
       (d, close) => { $$('[data-do]', d).forEach((b) => { b.onclick = () => close(b.dataset.do); }); });
     if (todo === 'export') exportExcel();
-    if (todo === 'edit') { const r = await programForm(program); if (r) r.deleted ? (location.hash = '#/programs') : go(); }
+    if (todo === 'edit') { const r = await programForm(program); if (r) r.deleted ? visitHash('#/programs') : go(); }
   };
   const stamp = (iso) => (iso ? `${new Date(iso).toLocaleDateString('en-IN', { dateStyle: 'medium' })}, ${clock(new Date(iso))}` : '');
   const exportExcel = () => download(program.name, ['SL', 'Name', 'Phone Number', 'Unit', 'Type', 'Tier', 'Tier Meaning', 'Assigned To', 'Status', 'Call Back', 'Tries', 'Last Update', 'Last Note'],
@@ -1268,5 +1355,6 @@ async function overviewScreen(_, current) {
   $('#flagged').onclick = async (e) => { const b = e.target.closest('[data-id]'); if (b && (await personForm(people.find((p) => p.id === Number(b.dataset.id))))) go(); };
 }
 
-window.addEventListener('hashchange', go);
+window.addEventListener('popstate', moved);
+window.addEventListener('hashchange', moved);
 start().catch((e) => { app.innerHTML = `<p class="empty">${esc(e.message)}</p>`; });

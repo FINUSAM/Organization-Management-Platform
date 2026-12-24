@@ -396,3 +396,12 @@ hr { border: 0; border-top: 1px solid var(--line); width: 100%; margin: .4rem 0;
 .oplist { list-style: none; margin: 0; padding: 0; }
 .oplist li { display: grid; gap: .1rem; padding: .6rem 0; border-top: 1px solid var(--line); }
 .oplist small { color: var(--muted); }
+
+/* Waiting: a placeholder in the shape of a page, and a spinner on a button that is working */
+.wait { display: grid; gap: .9rem; }
+.wait span { display: block; height: 3.75rem; border-radius: .75rem; background: var(--soft); animation: pulse .9s ease-in-out infinite alternate; }
+.wait span:first-child { height: 2.4rem; width: 55%; margin-bottom: .6rem; }
+.wait span:nth-child(2) { height: 2.8rem; }
+@keyframes pulse { to { opacity: .45; } }
+.btn[aria-busy=true]::after { content: ''; width: 1em; height: 1em; flex: none; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin .6s linear infinite; }
+@keyframes spin { to { rotate: 1turn; } }

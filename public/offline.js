@@ -65,6 +65,8 @@ export const onChange = (fn) => listeners.add(fn);
 
 export function save(path, data) { try { write('get:' + path, data); } catch { /* not kept, that is all */ } }
 export const saved = (path) => read('get:' + path, null);
+// The same copy as the text it is kept as: cheap to compare with a newer one.
+export const raw = (path) => (me ? localStorage.getItem(key('get:' + path)) : null);
 const edit = (path, fn) => { const d = saved(path); if (d) { fn(d); save(path, d); } };
 const view = (path) => { const d = saved(path); return d && overlay(path, d); };
 
@@ -88,10 +90,10 @@ export function outgoing(path, body) { const f = realId(); return { path: mapPat
 
 export const stamp = (t) => new Date(t).toISOString().replace(/\.\d{3}Z$/, 'Z');
 // The order of entries goes by time, and the server's clock is the one that counts. A device whose clock is
-// well off has that difference remembered (from the Date of the server's answers) and taken out of its times.
+// more than a few seconds off has that difference remembered (from the Date of the server's answers) and taken out of its times.
 export function clock(date) {
   const off = Date.parse(date) - Date.now();
-  if (!isNaN(off)) localStorage.setItem(PREFIX + 'skew', Math.abs(off) > 90000 ? off : 0);
+  if (!isNaN(off)) localStorage.setItem(PREFIX + 'skew', Math.abs(off) > 5000 ? off : 0);
 }
 export const now = () => stamp(Date.now() + (Number(localStorage.getItem(PREFIX + 'skew')) || 0));
 // By when it happened; entries not yet on the server come after ones that are, in the order they were made.
@@ -231,7 +233,9 @@ function answer(op, who) {
 
 // Queues one change and gives back the answer the screen is waiting for, or nothing if it cannot be done without a connection.
 export function queue({ type, n }, method, path, body, id) {
-  const op = { id, type, method, path, body, at: body?.at || now(), program: n, tries: 0 };
+  // The screen may still be holding the temporary id of something that has reached the server since.
+  body = mapBody(body, realId());
+  const op = { id, type, method, path, body, at: body?.at || now(), queued: Date.now(), program: n, tries: 0 };
   let who = new Set();
   if (type === 'log') { who = new Set(body.person_ids); op.temps = Object.fromEntries([...who].map((pid) => [pid, nextTemp()])); }
   if (type === 'undo' || type === 'note') {
