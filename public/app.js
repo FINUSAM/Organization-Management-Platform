@@ -1,4 +1,5 @@
 import { makeXlsx } from './xlsx.js';
+import * as offline from './offline.js';
 
 // Where a person's follow-up stands. Nobody picks one: it is worked out from what was recorded.
 const STATUS = {
@@ -59,17 +60,119 @@ let people = [], tiers = [];
 
 // ---------- helpers ----------
 
-async function api(method, path, body) {
+// One call to the server. Rejects when it cannot be reached; op is the id of a change that may be sent again.
+let online = navigator.onLine;
+function setOnline(now) {
+  if (online === now) return;
+  online = now; drawSync();
+  if (now) sync();
+}
+async function request(method, path, body, op) {
   let res;
   try {
     res = await fetch('/api' + path, {
-      method, headers: body ? { 'Content-Type': 'application/json' } : {}, body: body && JSON.stringify(body),
+      method, headers: { ...(body && { 'Content-Type': 'application/json' }), ...(op && { 'X-Op': op }) }, body: body && JSON.stringify(body), signal: AbortSignal.timeout(20000),
     });
-  } catch { throw new Error('No connection. Check your internet and try again.'); }
-  const data = await res.json().catch(() => ({}));
-  if (res.status === 401 && path !== '/login') { me = null; signIn(); }
+  } catch (e) { setOnline(false); throw e; }
+  setOnline(true);
+  offline.clock(res.headers.get('Date'));
+  return { ok: res.ok, status: res.status, data: await res.json().catch(() => ({})) };
+}
+function loggedOut() { offline.lock(); me = null; signIn(); }
+
+// What every screen uses to read and change things. Without a connection, reading gives the copy saved on
+// this device, and the changes offline.js knows how to keep are queued and answered as the server would.
+async function api(method, path, body) {
+  if (syncing) await syncing;
+  const get = method === 'GET', kind = !get && me ? offline.kindOf(method, path) : null, id = kind && crypto.randomUUID();
+  const later = () => {
+    // An entry kept for later carries the time it was made, so it lands in the right place in the history.
+    if (kind?.type === 'log') body = { ...body, at: offline.now() };
+    const out = kind && offline.queue(kind, method, path, body, id);
+    if (!out) throw new Error(kind ? 'No connection. Check your internet and try again.' : 'This needs a connection. Try again when you are back online.');
+    return out;
+  };
+  // Changes made earlier go first, so they reach the server in the order they were made.
+  if (kind && offline.pending().length) { await sync(); if (offline.pending().length) return later(); }
+  let res;
+  try {
+    const out = kind ? offline.outgoing(path, body) : { path, body };
+    res = await request(method, out.path, out.body, id);
+  } catch {
+    if (!get) return later();
+    const kept = path === '/me' ? offline.remembered() && { user: offline.remembered(), setup_needed: false } : me && offline.saved(path);
+    if (!kept) throw new Error(path === '/me' ? 'No connection. Check your internet and try again.' : 'No connection, and this page has not been saved on this device yet.');
+    return path === '/me' ? kept : offline.overlay(path, kept);
+  }
+  const { data } = res;
+  if (res.status === 401 && path !== '/login') loggedOut();
   if (!res.ok) throw Object.assign(new Error(data.error || 'Something went wrong.'), { status: res.status });
+  if (get && me && path !== '/me') { offline.save(path, data); return offline.overlay(path, data); }
+  if (kind) offline.landed(kind, body, data);
   return data;
+}
+
+// Sends what was changed without a connection. Safe to call at any time; it does nothing when there is nothing to send.
+let syncing = null;
+const changes = (n) => `${n} change${n === 1 ? '' : 's'}`;
+function sync() {
+  if (!me || !offline.pending().length) return Promise.resolve();
+  const before = offline.problems().length;
+  return syncing ||= offline.flush(request).then((r) => {
+    if (r.stop === 'login') return loggedOut();
+    const bad = offline.problems().length - before;
+    if (bad > 0) toast(`${changes(bad)} could not be saved`, 'See', syncDialog);
+    else if (r.sent) toast(`${changes(r.sent)} sent`);
+  }).finally(() => { syncing = null; drawSync(); });
+}
+// Looks for the connection again, and sends anything waiting once it is back.
+async function check() {
+  if (!me) return;
+  if (offline.pending().length) return sync();
+  if (!online) await request('GET', '/me').catch(() => {});
+}
+addEventListener('online', check);
+addEventListener('offline', () => setOnline(false));
+document.addEventListener('visibilitychange', () => { if (!document.hidden) check(); });
+setInterval(() => { if (!document.hidden) check(); }, 30000);
+
+// The line at the top of every page that says when the app is working from this device.
+let syncView = null;
+function drawSync() {
+  syncView?.();
+  const el = $('#sync');
+  if (!el || !me) return;
+  const n = offline.pending().length, bad = offline.problems().length;
+  const text = offline.sending() ? `Sending ${changes(n)}…`
+    : !online ? (n ? `Offline · ${changes(n)} will be sent when the connection is back` : 'Offline · showing what was saved on this device')
+    : n ? `${changes(n)} waiting to be sent` : '';
+  el.hidden = !text && !bad;
+  el.classList.toggle('bad', bad > 0);
+  el.innerHTML = `<span class="grow">${esc([bad && `${changes(bad)} could not be saved`, text].filter(Boolean).join(' · '))}</span>${icon('next')}`;
+  el.onclick = syncDialog;
+}
+offline.onChange(drawSync);
+
+function syncDialog() {
+  if (syncView) return;
+  const sentBefore = offline.pending().length, list = (rows) => `<ul class="oplist">${rows.join('')}</ul>`;
+  dialog(`${dialogHead('Changes made offline')}<div id="syncbody"></div>`, (d) => {
+    syncView = () => {
+      const box = offline.pending(), bad = offline.problems();
+      $('#syncbody', d).innerHTML = `<p class="muted">${online ? 'You are connected.' : 'No connection right now.'} Changes made without a connection are kept on this device and sent, in order, as soon as it is back.</p>
+        <section><h3>Waiting to be sent</h3>${box.length ? list(box.map((o) => `<li><span>${esc(o.label)}</span><small>${esc(when(o.at))}</small></li>`)) : '<p class="muted">Nothing. Everything is saved.</p>'}</section>
+        ${bad.length ? `<section><h3>Could not be saved</h3>${list(bad.map((o) => `<li><span>${esc(o.label)}</span><small>${esc(when(o.at))} · ${esc(o.why)}</small></li>`))}</section>` : ''}
+        <div class="actions">${bad.length ? '<button class="btn" data-clear>Clear the list</button>' : ''}${box.length ? `<button class="btn primary" data-send${offline.sending() ? ' disabled' : ''}>${offline.sending() ? 'Sending…' : 'Send now'}</button>` : ''}</div>`;
+      const send = $('[data-send]', d), clear = $('[data-clear]', d);
+      if (send) send.onclick = async () => { await sync(); if (offline.pending().length) toast(online ? 'Not sent yet. It will be tried again.' : 'Still no connection'); };
+      if (clear) clear.onclick = () => offline.clearProblems();
+    };
+    syncView();
+  }).then(() => {
+    syncView = null;
+    // What is on the page may be older than what the server now has.
+    if (offline.pending().length < sentBefore || offline.problems().length) go();
+  });
 }
 
 // A short message at the bottom, on top of any open dialog. It can carry one action, such as Undo.
@@ -230,7 +333,13 @@ function account() {
   (d, close) => {
     onSubmit($('form', d), async (f) => { await api('POST', '/password', f); close(); toast('Password changed'); });
     if (me.is_admin) $('[data-duties]', d).onclick = async () => { close(); await responsibilitiesDialog(); if (location.hash.startsWith('#/team/')) go(); };
-    $('[data-out]', d).onclick = async () => { try { await api('POST', '/logout', {}); } catch (e) { return toast(e.message); } close(); me = null; signIn(); };
+    $('[data-out]', d).onclick = async () => {
+      await sync();
+      const n = offline.pending().length;
+      if (n && !(await confirmDialog('Changes not sent yet', `${changes(n)} made without a connection ${n === 1 ? 'has' : 'have'} not reached the server. Logging out now loses ${n === 1 ? 'it' : 'them'}.`, 'Log out anyway'))) return;
+      try { await api('POST', '/logout', {}); } catch (e) { return toast(e.message); }
+      offline.forget(); close(); me = null; signIn();
+    };
   });
 }
 
@@ -240,8 +349,9 @@ const NAV = [['programs', 'Programs', 'programs'], ['calls', 'My calls', 'phone'
 
 function frame(current, html) {
   const links = NAV.filter(([k]) => me.is_admin || k === 'calls').map(([k, label, i]) => `<a href="#/${k}"${k === current ? ' aria-current="page"' : ''}>${icon(i)}${label}</a>`).join('');
-  app.innerHTML = `<nav class="nav" aria-label="Main"><strong>New Mahe Cadres</strong>${links}<button data-account>${icon('account')}Account</button></nav><main>${html}</main>`;
+  app.innerHTML = `<nav class="nav" aria-label="Main"><strong>New Mahe Cadres</strong>${links}<button data-account>${icon('account')}Account</button></nav><main><button class="syncline" id="sync" type="button" hidden></button>${html}</main>`;
   $('[data-account]').onclick = account;
+  drawSync();
 }
 
 // Search box, filters (folded away on phones) and an optional row of status chips.
@@ -308,7 +418,7 @@ function wireTools(f, defs, changed) {
   return relabel;
 }
 
-const screens = { programs: programsScreen, program: programScreen, team: teamScreen, calls: callsScreen, people: peopleScreen, logins: loginsScreen, overview: overviewScreen };
+const screens = { programs: programsScreen, program: programScreen, team: teamScreen, agenda: agendaScreen, calls: callsScreen, people: peopleScreen, logins: loginsScreen, overview: overviewScreen };
 let visit = 0;
 
 async function go() {
@@ -327,9 +437,23 @@ async function start() {
   const r = await api('GET', '/me');
   me = r.user;
   if (!me) return r.setup_needed ? setup() : signIn();
+  offline.use(me, Object.fromEntries(Object.entries(KIND).map(([k, v]) => [k, v[0]])));
   app.innerHTML = '';
   await go();
+  sync();
+  setTimeout(keepForOffline, 1500);
 }
+
+// Loads the main pages quietly, so they are on this device before the connection goes.
+async function keepForOffline() {
+  if (!me || !online) return;
+  try {
+    if (!me.is_admin) return void await api('GET', '/my-calls');
+    const [programs] = await Promise.all([api('GET', '/programs'), api('GET', '/people'), api('GET', '/my-calls')]);
+    for (const g of programs.slice(0, 6)) await Promise.all(['', '/team', '/agenda'].map((page) => api('GET', `/programs/${g.id}${page}`)));
+  } catch { /* whatever loaded is kept */ }
+}
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
 
 // ---------- programs ----------
 
@@ -386,7 +510,7 @@ const pickCaller = () => pickPerson({
 
 // ---------- follow-up: shared by the program page and a caller's list ----------
 
-const clock = (d) => d.toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' }).replace(':00', '');
+const clock = (d) => `${d.getHours() % 12 || 12}:${String(d.getMinutes()).padStart(2, '0')} ${d.getHours() < 12 ? 'AM' : 'PM'}`;
 const dayStart = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate());
 function dayWord(d) {
   const n = Math.round((dayStart(d) - dayStart(new Date())) / 864e5);
@@ -479,7 +603,8 @@ function wirePad(root, record) {
   };
 }
 
-const logLine = (v, removable) => `<li class="k-${KIND[v.kind][2]}">${icon(KIND[v.kind][1])}<div><b>${KIND[v.kind][0]}</b>${v.follow_up_at ? ` · call back ${esc(when(v.follow_up_at))}` : ''}
+// A call is listed as just "Called": whether it was answered shows in what comes after it.
+const logLine = (v, removable) => `<li class="k-${KIND[v.kind][2]}">${icon(KIND[v.kind][1])}<div><b>${v.kind === 'call_missed' ? 'Called' : KIND[v.kind][0]}</b>${v.follow_up_at ? ` · call back ${esc(when(v.follow_up_at))}` : ''}
   ${v.note ? `<p>${esc(v.note)}</p>` : ''}<small>${esc([v.at ? when(v.at) : 'From the Excel', v.by_name].filter(Boolean).join(' · '))}</small>
   ${removable ? `<span class="acts"><button class="link small" data-note="${v.id}">${v.note ? 'Edit note' : 'Add note'}</button><button class="link small" data-undo="${v.id}" aria-label="Remove: ${esc(KIND[v.kind][0])}">Remove</button></span>` : ''}</div></li>`;
 
@@ -491,12 +616,26 @@ const noteDialog = (program, v) => dialog(`${dialogHead('Note', KIND[v.kind][0])
 // One person's follow-up: reach them, record what happened in one tap, and see everything so far.
 // queue is the list they were opened from, so Next carries on without going back to it.
 // ctx: program, person(id), entry(id), events(id), apply(saved), and for admins callerName, chooseCaller, details.
-function followSheet(ctx, queue, first) {
+// reached: they were opened by tapping Call ('call_missed') or WhatsApp ('message'), which counts as that attempt.
+function followSheet(ctx, queue, first, reached) {
   let pid = first;
   if (!queue.includes(pid)) queue = [pid];
   return dialog('', (d, close) => {
     const sheet = $('.sheet', d);
     const send = async (path, body) => { ctx.apply(await api('POST', `/programs/${ctx.program}/${path}`, body)); render(); };
+    // Tapping Call or WhatsApp is the attempt, so it goes into the history by itself. An answer recorded
+    // afterwards is added on top. A second tap within a minute is the same attempt, not a new one.
+    const tried = async (kind) => {
+      const who = pid, e = ctx.entry(who);
+      if (e.status === 'attended' || ctx.events(who).some((v) => v.kind === kind && v.by_id === me.id && Date.now() - Date.parse(v.at) < 60000)) return;
+      try {
+        const saved = await api('POST', `/programs/${ctx.program}/log`, { person_ids: [who], kind });
+        ctx.apply(saved); render();
+        toast(kind === 'message' ? 'Message recorded' : 'Call recorded', 'Undo', async () => {
+          try { ctx.apply(await api('POST', `/programs/${ctx.program}/undo`, { event_ids: saved.event_ids })); render(); toast('Removed again'); } catch (err) { toast(err.message); }
+        });
+      } catch (err) { if (err.status !== 403) toast(err.message); /* 403: not theirs to record. The call or message itself still goes ahead. */ }
+    };
     function render() {
       const p = ctx.person(pid);
       if (!p) return close();
@@ -515,6 +654,8 @@ function followSheet(ctx, queue, first) {
       wirePad(sheet, async (body) => { await send('log', { person_ids: [pid], ...body }); $('[data-go="1"]', sheet)?.focus(); });
     }
     sheet.addEventListener('click', async (e) => {
+      const link = e.target.closest('.pair a');
+      if (link) return tried(link.protocol === 'tel:' ? 'call_missed' : 'message');
       const b = e.target.closest('[data-go], [data-undo], [data-note], [data-do]');
       if (!b) return;
       try {
@@ -530,13 +671,14 @@ function followSheet(ctx, queue, first) {
       } catch (err) { toast(err.message); b.disabled = false; }
     });
     render();
+    if (reached) tried(reached);
   }, 'side');
 }
 
-// The top of both of a program's pages: its name and date, and the switch between them.
-const programHead = (program, page) => `<div><a class="back" href="#/programs">${icon('back')}Programs</a><div class="head"><div><h1>${esc(program.name)}</h1><p class="muted">${showDate(program.date)}</p></div>
-      ${page === 'program' ? `<button class="btn square" id="more" aria-label="More">${icon('more')}</button>` : ''}</div></div>
-    <nav class="switch" aria-label="Program">${[['program', 'Follow-up'], ['team', 'Responsibilities']].map(([k, label]) => `<a href="#/${k}/${program.id}"${k === page ? ' aria-current="page"' : ''}>${label}</a>`).join('')}</nav>`;
+// The top of each of a program's pages: its name and date, the page's own button, and the switch between pages.
+const programHead = (program, page, action = '') => `<div><a class="back" href="#/programs">${icon('back')}Programs</a><div class="head"><div><h1>${esc(program.name)}</h1><p class="muted">${showDate(program.date)}</p></div>
+      ${action}</div></div>
+    <nav class="switch fit" aria-label="Program">${[['program', 'Follow-up'], ['team', 'Responsibilities'], ['agenda', 'Agenda']].map(([k, label]) => `<a href="#/${k}/${program.id}"${k === page ? ' aria-current="page"' : ''}>${label}</a>`).join('')}</nav>`;
 
 async function programScreen(id, current) {
   const [program] = await Promise.all([api('GET', `/programs/${id}`), loadPeople()]);
@@ -565,7 +707,7 @@ async function programScreen(id, current) {
     const ids = [...new Set([...entries.values()].map((e) => e.caller_id).filter(Boolean))];
     return [['none', 'Not assigned'], ...ids.map((i) => [String(i), nameOf(i)]).sort((a, b) => a[1].localeCompare(b[1]))];
   };
-  frame('programs', `${programHead(program, 'program')}
+  frame('programs', `${programHead(program, 'program', `<button class="btn square" id="more" aria-label="More">${icon('more')}</button>`)}
     <div id="bar"></div>
     ${tools(defs, '<div class="chips" id="counts" role="group" aria-label="Filter by status"></div>')}
     <div class="listhead"><label class="check"><input class="tick" type="checkbox" id="all" aria-label="Select everyone shown"><span id="shown"></span></label><span class="side"><button class="link" id="sort">Sort</button><button class="link" id="select">Select</button></span></div>
@@ -689,7 +831,7 @@ async function programScreen(id, current) {
     if (todo === 'export') exportExcel();
     if (todo === 'edit') { const r = await programForm(program); if (r) r.deleted ? (location.hash = '#/programs') : go(); }
   };
-  const stamp = (iso) => (iso ? new Date(iso).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' }) : '');
+  const stamp = (iso) => (iso ? `${new Date(iso).toLocaleDateString('en-IN', { dateStyle: 'medium' })}, ${clock(new Date(iso))}` : '');
   const exportExcel = () => download(program.name, ['SL', 'Name', 'Phone Number', 'Unit', 'Type', 'Tier', 'Tier Meaning', 'Assigned To', 'Status', 'Call Back', 'Tries', 'Last Update', 'Last Note'],
     visible().map((p) => {
       const e = ctx.entry(p.id), log = ctx.events(p.id);
@@ -720,6 +862,70 @@ function textDialog(text) {
   });
 }
 
+// ---------- a program's agenda ----------
+
+const timeText = (t) => (t ? clock(new Date(`2000-01-01T${t}:00`)) : '');
+
+function agendaForm(programId, item) {
+  return dialog(`${dialogHead(item ? 'Edit item' : 'Add to agenda')}<form class="grid2">
+    <label class="field wide">What happens<input name="title" maxlength="120" value="${esc(item?.title)}" required></label>
+    <label class="field">Time (optional)<input name="start_time" type="time" value="${esc(item?.start_time)}"></label>
+    <label class="field">By (optional)<input name="lead" maxlength="80" list="names" autocomplete="off" value="${esc(item?.lead)}"></label>
+    <datalist id="names">${people.map((p) => `<option value="${esc(p.name)}">`).join('')}</datalist>
+    <label class="field wide">Notes (optional)<textarea name="notes" maxlength="500">${esc(item?.notes)}</textarea></label>
+    <p class="error wide" role="alert"></p>
+    <div class="actions wide">${item ? '<button class="btn danger" type="button" data-delete>Delete</button>' : '<button class="btn" type="button" data-close>Cancel</button>'}<button class="btn primary">${item ? 'Save' : 'Add'}</button></div></form>`,
+  (d, close) => {
+    onSubmit($('form', d), async (f) => close(await api(item ? 'PUT' : 'POST', item ? `/agenda/${item.id}` : `/programs/${programId}/agenda`, f)));
+    if (item) $('[data-delete]', d).onclick = async () => {
+      if (!(await confirmDialog('Delete this item?', item.title, 'Delete'))) return;
+      try { close(await api('DELETE', `/agenda/${item.id}`)); } catch (e) { $('.error', d).textContent = e.message; }
+    };
+  });
+}
+
+// What happens in a program, in order. Reorder turns on arrows for moving items up and down.
+async function agendaScreen(id, current) {
+  const [page] = await Promise.all([api('GET', `/programs/${id}/agenda`), loadPeople()]);
+  if (!current()) return;
+  let items = page.items, moving = false;
+  frame('programs', `${programHead(page, 'agenda', '<button class="btn primary" id="add">Add item</button>')}
+    <div class="listhead"><span id="count"></span><span class="side"><button class="link" id="text">Export</button><button class="link" id="move">Reorder</button></span></div>
+    <div class="agenda" id="agenda"></div>`);
+  const line = (x) => `${x.start_time ? timeText(x.start_time) + ' - ' : ''}${x.title}${x.lead ? ` (${x.lead})` : ''}`;
+  const draw = () => {
+    if (items.length < 2) moving = false;
+    $('#count').textContent = items.length ? `${items.length} ${items.length === 1 ? 'item' : 'items'}` : '';
+    $('#text').hidden = !items.length;
+    $('#move').hidden = items.length < 2;
+    $('#move').textContent = moving ? 'Done' : 'Reorder';
+    $('#move').classList.toggle('on', moving);
+    $('#agenda').classList.toggle('notimes', !items.some((x) => x.start_time));
+    $('#agenda').innerHTML = items.map((x, i) => `<div class="item" data-id="${x.id}"><button class="what" data-edit><span class="at">${timeText(x.start_time)}</span><span class="grow"><span class="name">${esc(x.title)}</span>${x.lead ? `<small>${esc(x.lead)}</small>` : ''}${x.notes ? `<small class="notes">${esc(x.notes)}</small>` : ''}</span></button>${moving
+      ? `<span class="arrows"><button class="btn square" data-step="-1"${i ? '' : ' disabled'} aria-label="Move ${esc(x.title)} up">${icon('up')}</button><button class="btn square" data-step="1"${i < items.length - 1 ? '' : ' disabled'} aria-label="Move ${esc(x.title)} down">${icon('down')}</button></span>` : ''}</div>`).join('')
+      || '<div class="empty"><p>Nothing on the agenda yet.</p><p class="small">Add what happens, in order, with a time if you know it.</p></div>';
+  };
+  const save = (r) => { if (r) { items = r.items; draw(); } };
+  // Shows the new order at once; a failed save puts the old one back.
+  const step = async (i, by) => {
+    const before = items, next = [...items];
+    [next[i], next[i + by]] = [next[i + by], next[i]];
+    items = next; draw();
+    try { await api('PUT', `/programs/${id}/agenda/order`, { ids: next.map((x) => x.id) }); }
+    catch (e) { if (items === next) { items = before; draw(); } toast(e.message); }
+  };
+  $('#add').onclick = async () => save(await agendaForm(id));
+  $('#move').onclick = () => { moving = !moving; draw(); };
+  $('#text').onclick = () => textDialog([page.name, 'Agenda', '', ...items.map(line)].join('\n'));
+  $('#agenda').onclick = async (e) => {
+    const row = e.target.closest('.item'); if (!row) return;
+    const i = items.findIndex((x) => x.id === Number(row.dataset.id)), arrow = e.target.closest('[data-step]');
+    if (arrow) return step(i, Number(arrow.dataset.step));
+    if (!moving && e.target.closest('[data-edit]')) save(await agendaForm(id, items[i]));
+  };
+  draw();
+}
+
 // ---------- responsibilities ----------
 
 const nameForm = (title, value, save) => dialog(`${dialogHead(title)}<form class="grid2"><label class="field wide">Name<input name="name" maxlength="60" value="${esc(value)}" required></label>
@@ -748,45 +954,68 @@ function responsibilitiesDialog() {
   });
 }
 
-// Who is in charge of what in one program. Any number of people can share a responsibility.
+// Who is in charge of what in one program: one line per responsibility, which opens to change it.
+// Any number of people can share one, and a program can set aside the ones it does not need.
 async function teamScreen(id, current) {
   const [team] = await Promise.all([api('GET', `/programs/${id}/team`), loadPeople()]);
   if (!current()) return;
   const duties = team.responsibilities;
-  let roles = team.roles;
+  let roles = team.roles, skipped = new Set(team.skipped);
   frame('programs', `${programHead(team, 'team')}
     <div class="listhead"><span id="filled"></span><span class="side"><button class="link" id="text">Export</button><button class="link" id="manage">Edit list</button></span></div>
-    <div class="team" id="team"></div>`);
+    <div class="dutylist" id="team"></div>`);
   const holders = (rid) => roles.filter((x) => x.responsibility_id === rid).map((x) => people.find((p) => p.id === x.person_id)).filter(Boolean).sort((a, b) => a.name.localeCompare(b.name));
   const draw = () => {
-    const open = duties.filter((r) => !holders(r.id).length).length;
-    $('#filled').textContent = !duties.length ? '' : open ? `${open} of ${duties.length} still open` : 'All assigned';
-    $('#text').hidden = !roles.length;
-    $('#team').innerHTML = duties.map((r) => {
+    const needed = duties.filter((r) => !skipped.has(r.id)), off = duties.filter((r) => skipped.has(r.id));
+    const open = needed.filter((r) => !holders(r.id).length).length;
+    $('#filled').textContent = !needed.length ? '' : open ? `${open} of ${needed.length} still open` : 'All assigned';
+    $('#text').hidden = !needed.some((r) => holders(r.id).length);
+    $('#team').innerHTML = needed.map((r) => {
       const who = holders(r.id);
-      return `<section class="duty" data-r="${r.id}"><div class="dutyhead"><h2>${esc(r.name)}</h2><button class="btn" data-add aria-label="Add person to ${esc(r.name)}">${icon('plus')}Add</button></div>
-        ${who.map((p) => `<div class="holder" data-p="${p.id}"><span class="who"><span class="name">${esc(p.name)}</span><small>${esc(p.unit)}</small></span><span class="reach">${contactButtons(p)}</span>
-          <button class="btn square" data-remove aria-label="Remove ${esc(p.name)} from ${esc(r.name)}">${icon('close')}</button></div>`).join('') || '<p class="muted nobody">Nobody yet</p>'}</section>`;
-    }).join('') || '<div class="empty"><p>No responsibilities in the list yet.</p><p><button class="btn" data-manage>Add some</button></p></div>';
+      return `<button class="duty${who.length ? '' : ' open'}" data-r="${r.id}"><span class="what">${esc(r.name)}</span><span class="who">${who.map((p) => esc(p.name)).join(', ') || 'Nobody yet'}</span>${icon('next')}</button>`;
+    }).join('') + (off.length ? `<section class="skipped"><h3>Not needed for this program</h3>${off.map((r) => `<div class="history" data-r="${r.id}"><span>${esc(r.name)}</span><button class="link" data-back aria-label="Bring back ${esc(r.name)}">Bring back</button></div>`).join('')}</section>` : '')
+      || '<div class="empty"><p>No responsibilities in the list yet.</p><p><button class="btn" data-manage>Add some</button></p></div>';
   };
   const set = async (rid, pid, on) => {
     try { roles = (await api('PUT', `/programs/${id}/team`, { responsibility_id: rid, person_id: pid, on })).roles; draw(); return true; } catch (e) { toast(e.message); }
   };
+  const need = async (rid, needed) => {
+    try { skipped = new Set((await api('PUT', `/programs/${id}/needed`, { responsibility_id: rid, needed })).skipped); draw(); return true; } catch (e) { toast(e.message); }
+  };
+  // One responsibility: who has it, with Call and WhatsApp, and a search to add more without leaving.
+  const sheet = (r) => dialog(`${dialogHead(r.name, team.name)}
+    <section><h3 id="incharge"></h3><div id="in"></div></section>
+    <section><h3>Add people</h3><label class="search">${icon('search')}<input type="search" placeholder="Search name or phone" aria-label="Search name or phone"></label><div class="pick" id="out"></div></section>
+    <div class="menu"><button data-skip><span class="grow">Not needed for this program</span></button></div>`, (d, close) => {
+    const input = $('input', d);
+    const paint = () => {
+      const who = holders(r.id), has = new Set(who.map((p) => p.id));
+      const rest = people.filter((p) => !has.has(p.id) && matches(p, input.value)).sort(byTier);
+      $('#incharge', d).textContent = who.length > 1 ? `In charge · ${who.length}` : 'In charge';
+      $('#in', d).innerHTML = who.map((p) => `<div class="holder" data-p="${p.id}"><span class="who"><span class="name">${esc(p.name)}</span><small>${esc(p.unit)}</small></span><span class="reach">${contactButtons(p)}</span>
+        <button class="btn square" data-remove aria-label="Remove ${esc(p.name)}">${icon('close')}</button></div>`).join('') || '<p class="muted nobody">Nobody yet. Pick someone below.</p>';
+      $('#out', d).innerHTML = rest.slice(0, 30).map((p) => `<button data-p="${p.id}"><span class="grow"><span class="name">${esc(p.name)}</span> <span class="muted small">${esc(p.unit)}</span></span>${icon('plus')}</button>`).join('')
+        + (rest.length > 30 ? `<p class="muted small more">${rest.length - 30} more. Search to find them.</p>` : rest.length ? '' : '<p class="muted small more">Nobody matches.</p>');
+    };
+    input.oninput = paint;
+    $('#out', d).onclick = async (e) => { const b = e.target.closest('[data-p]'); if (b && await set(r.id, Number(b.dataset.p), true)) { input.value = ''; paint(); } };
+    $('#in', d).onclick = async (e) => {
+      if (!e.target.closest('[data-remove]')) return;
+      const p = people.find((x) => x.id === Number(e.target.closest('.holder').dataset.p));
+      if (await set(r.id, p.id, false)) { paint(); toast(`${p.name} removed`, 'Undo', async () => { await set(r.id, p.id, true); if (d.isConnected) paint(); }); }
+    };
+    $('[data-skip]', d).onclick = async () => { if (await need(r.id, false)) { close(); toast(`${r.name} is not needed for this program`, 'Undo', () => need(r.id, true)); } };
+    paint();
+  }, 'side');
   const manage = async () => { await responsibilitiesDialog(); if (current()) go(); };
   $('#manage').onclick = manage;
-  $('#text').onclick = () => textDialog([team.name, 'Responsibilities', ...duties.map((r) => [holders(r.id), r]).filter(([who]) => who.length).map(([who, r]) => `\n${r.name}:\n${who.map((p) => p.name).join('\n')}`)].join('\n'));
-  $('#team').onclick = async (e) => {
+  $('#text').onclick = () => textDialog([team.name, 'Responsibilities', ...duties.filter((r) => !skipped.has(r.id)).map((r) => [holders(r.id), r]).filter(([who]) => who.length).map(([who, r]) => `\n${r.name}:\n${who.map((p) => p.name).join('\n')}`)].join('\n'));
+  $('#team').onclick = (e) => {
     if (e.target.closest('[data-manage]')) return manage();
-    const section = e.target.closest('.duty'); if (!section) return;
-    const r = duties.find((x) => x.id === Number(section.dataset.r));
-    if (e.target.closest('[data-add]')) {
-      const has = new Set(holders(r.id).map((p) => p.id));
-      const picked = await pickPerson({ title: r.name, note: 'Who will take this on?', list: people.filter((p) => !has.has(p.id)).sort(byTier) });
-      if (picked) await set(r.id, picked.id, true);
-    } else if (e.target.closest('[data-remove]')) {
-      const p = people.find((x) => x.id === Number(e.target.closest('.holder').dataset.p));
-      if (await set(r.id, p.id, false)) toast(`${p.name} removed from ${r.name}`, 'Undo', () => set(r.id, p.id, true));
-    }
+    const row = e.target.closest('[data-r]'); if (!row) return;
+    const r = duties.find((x) => x.id === Number(row.dataset.r));
+    if (e.target.closest('[data-back]')) return need(r.id, true);
+    if (row.matches('.duty')) sheet(r);
   };
   draw();
 }
@@ -852,9 +1081,10 @@ async function callsScreen(_, current) {
       if (chip) { tapChip(only, chip.dataset.s); return draw(); }
       if (e.target.closest('[data-sorting]')) return sortMenu(cols, sort, resort);
       if (e.target.closest('[data-text]')) return textDialog(statusText(list[0].program, shown()));
-      // Calling or messaging also opens their sheet, ready to record how it went.
-      if (!card || !e.target.closest('[data-open], .reach a')) return;
-      await followSheet(ctx, shown().map((r) => r.id), Number(card.dataset.id));
+      // Calling or messaging records the attempt and opens their sheet, ready for the answer if there is one.
+      const link = e.target.closest('.reach a');
+      if (!card || !(link || e.target.closest('[data-open]'))) return;
+      await followSheet(ctx, shown().map((r) => r.id), Number(card.dataset.id), link && (link.protocol === 'tel:' ? 'call_missed' : 'message'));
       if (current()) draw();
     };
   }

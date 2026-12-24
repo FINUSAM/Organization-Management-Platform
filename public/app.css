@@ -121,9 +121,23 @@ textarea { min-height: 5.5rem; resize: vertical; }
 .tag { font-size: .85rem; color: var(--muted); white-space: nowrap; }
 .col, .thead { display: none; }
 .listhead .side { display: flex; align-items: center; gap: .9rem; }
-.team { display: grid; gap: 2rem; align-items: start; }
-.dutyhead { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding-bottom: .6rem; border-bottom: 1px solid var(--line); }
-.dutyhead h2 { font-size: 1.2rem; }
+.switch.fit { grid-auto-columns: auto; } .switch.fit a { padding: 0 .6rem; }
+.item { display: flex; align-items: center; gap: .5rem; border-bottom: 1px solid var(--line); }
+.item .what { flex: 1; min-width: 0; display: flex; gap: .9rem; align-items: baseline; text-align: left; background: none; border: 0; padding: .95rem 0; min-height: 3.75rem; }
+.item .at { flex: none; width: 4.75rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+.notimes .at { display: none; }
+.item .grow { flex: 1; min-width: 0; display: grid; gap: .15rem; }
+.item .name { font-size: 1.05rem; }
+.item small { color: var(--muted); font-size: .875rem; overflow-wrap: anywhere; }
+.arrows { display: flex; gap: .4rem; flex: none; }
+.listhead #move.on { color: var(--ink); font-weight: 650; }
+.duty { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: .75rem; align-items: center; width: 100%; min-height: 4.4rem; padding: .85rem 0; border: 0; border-bottom: 1px solid var(--line); background: none; text-align: left; }
+.duty .what { font-weight: 650; font-size: 1.05rem; }
+.duty .who { grid-column: 1; overflow-wrap: anywhere; }
+.duty.open .who { color: var(--muted); }
+.duty .icon { grid-column: 2; grid-row: 1 / span 2; color: var(--muted); }
+.pick .more { padding: .8rem 0 0; }
+.skipped { color: var(--muted); margin-top: 1rem; } .skipped .link { color: var(--muted); font-size: .875rem; }
 .holder { display: flex; align-items: center; gap: .6rem; min-height: 4.25rem; padding: .5rem 0; border-bottom: 1px solid var(--line); }
 .holder .who { flex: 1; min-width: 0; display: grid; gap: .1rem; }
 .holder .who small { color: var(--muted); font-size: .875rem; }
@@ -244,7 +258,11 @@ hr { border: 0; border-top: 1px solid var(--line); width: 100%; margin: .4rem 0;
 /* ---------- desktop: sidebar, larger type, full-width tables ---------- */
 @media (min-width: 1024px) {
   html { font-size: 106.25%; }
-  .team { grid-template-columns: repeat(auto-fill, minmax(18rem, 1fr)); gap: 2.5rem 3rem; }
+  .duty { grid-template-columns: 15rem minmax(0, 1fr) auto; padding-inline: .75rem; margin-inline: -.75rem; width: calc(100% + 1.5rem); border-radius: .5rem; min-height: 3.75rem; }
+  .duty:hover { background: var(--soft); }
+  .duty .who { grid-column: 2; grid-row: 1; } .duty .icon { grid-column: 3; grid-row: 1; }
+  .switch.fit a { padding: 0 1.4rem; }
+  .item .what:hover .name { text-decoration: underline; text-underline-offset: .2em; }
   :root { --pad: 0rem; --bar: 0rem; }
   #app:has(.nav) { display: grid; grid-template-columns: 15rem minmax(0, 1fr); }
   .nav { position: sticky; top: 0; inset: 0 auto auto; height: 100dvh; flex-direction: column; gap: .2rem; padding: 2rem 1rem 1.25rem; border: 0; border-right: 1px solid var(--line); }
@@ -339,3 +357,13 @@ hr { border: 0; border-top: 1px solid var(--line); width: 100%; margin: .4rem 0;
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
 .history { display: flex; justify-content: space-between; align-items: center; gap: 1rem; padding: .5rem 0; border-bottom: 1px solid var(--line); }
 .history:last-child { border: 0; }
+
+/* Working without a connection */
+.syncline { display: flex; align-items: center; gap: .6rem; width: 100%; padding: .65rem .9rem; border: 1px solid var(--line); border-radius: .75rem; background: var(--soft); color: var(--muted); font-size: .9rem; text-align: left; }
+.syncline[hidden] { display: none; }
+.syncline .grow { flex: 1; min-width: 0; }
+.syncline svg { flex: none; width: 1rem; height: 1rem; }
+.syncline.bad { color: var(--ink); border-color: var(--amber); }
+.oplist { list-style: none; margin: 0; padding: 0; }
+.oplist li { display: grid; gap: .1rem; padding: .6rem 0; border-top: 1px solid var(--line); }
+.oplist small { color: var(--muted); }
