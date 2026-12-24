@@ -56,6 +56,32 @@ ICONS.missed = ICONS.phone + '<path d="m16 2 6 6M22 2l-6 6"/>';
 const icon = (name) => `<svg class="icon" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name]}</svg>`;
 
 let me = null;
+
+// What someone had set on a screen (filters, search, sort), who they had open and which screen they were on.
+// It is kept on the device, so it is still there after the page is redrawn, the phone restarts the app, or
+// they come back from a call. Each thing is forgotten once it has not been used for a while.
+const KEEP_VIEW = 12 * 3600000, KEEP_PLACE = 30 * 60000;
+const viewKey = (name) => `cadres:${me.id}:view:${name}`;
+function remember(name, value) {
+  try { value ? localStorage.setItem(viewKey(name), JSON.stringify({ ...value, at: Date.now() })) : localStorage.removeItem(viewKey(name)); } catch { /* not kept, that is all */ }
+}
+function recall(name, keep = KEEP_VIEW) {
+  try { const v = JSON.parse(localStorage.getItem(viewKey(name))); return v && Date.now() - v.at < keep ? v : null; } catch { return null; }
+}
+// A screen's filters and sort: put back before its first draw, and saved on every draw.
+function restoreView(name, f, sort, cols) {
+  const v = recall(name);
+  if (!v) return;
+  for (const [k, kept] of Object.entries(v.f || {})) if (k in f) f[k] = Array.isArray(kept) ? new Set(kept) : String(kept);
+  if (v.sort?.key in cols) Object.assign(sort, v.sort);
+}
+const keepView = (name, f, sort) => remember(name, { f: Object.fromEntries(Object.entries(f).map(([k, v]) => [k, v instanceof Set ? [...v] : v])), sort });
+// Puts back the person whose sheet was open on this screen.
+function reopen(ctx, queue, has, after) {
+  const was = recall('open', KEEP_PLACE);
+  if (!was || was.hash !== location.hash || was.program !== ctx.program || !has(was.person) || $('dialog[open]')) return;
+  followSheet(ctx, queue(), was.person, null, true).then(after);
+}
 let people = [], tiers = [];
 
 // ---------- helpers ----------
@@ -453,6 +479,7 @@ function wireTools(f, defs, changed) {
     $('.toggle .count').textContent = active; $('.toggle .count').hidden = !active; $('[data-reset]').hidden = !keys.some((k) => f[k].size);
   };
   const update = () => { relabel(); changed(); };
+  $('[data-f=q]').value = f.q;
   $('[data-f=q]').oninput = (e) => { f.q = e.target.value; changed(); };
   $('[data-toggle]').onclick = (e) => e.currentTarget.setAttribute('aria-expanded', $('.filters').classList.toggle('open'));
   $('[data-reset]').onclick = () => { keys.forEach((k) => f[k].clear()); update(); };
@@ -473,6 +500,9 @@ async function go() {
   if (!me) return;
   $$('dialog').forEach((d) => d.close());
   shown = location.hash;
+  // The person who was open belongs to the screen they were opened on.
+  if (recall('open', KEEP_PLACE)?.hash !== location.hash) remember('open', null);
+  remember('last', { hash: location.hash });
   const [, name = '', id] = location.hash.split('/');
   const screen = me.is_admin ? (Object.hasOwn(screens, name) ? name : 'programs') : 'calls';
   const mine = ++visit, current = () => mine === visit, draw = () => screens[screen](Number(id), current);
@@ -559,6 +589,9 @@ function enter(user) {
   me = user;
   offline.use(me, KIND_NAMES);
   app.innerHTML = '';
+  // Opened afresh soon after it was last used: carry on from the same screen.
+  const last = recall('last', KEEP_PLACE);
+  if (!location.hash && last?.hash) history.replaceState(history.state, '', last.hash);
   go();
   sync();
   setTimeout(keepForOffline, 1500);
@@ -747,7 +780,8 @@ const noteDialog = (program, v) => dialog(`${dialogHead('Note', KIND[v.kind][0])
 // queue is the list they were opened from, so Next carries on without going back to it.
 // ctx: program, person(id), entry(id), events(id), apply(saved), and for admins callerName, chooseCaller, details.
 // reached: they were opened by tapping Call ('call_missed') or WhatsApp ('message'), which counts as that attempt.
-function followSheet(ctx, queue, first, reached) {
+function followSheet(ctx, queue, first, reached, instant) {
+  const mine = visit;
   let pid = first;
   if (!queue.includes(pid)) queue = [pid];
   return dialog('', (d, close) => {
@@ -769,6 +803,7 @@ function followSheet(ctx, queue, first, reached) {
     function render() {
       const p = ctx.person(pid);
       if (!p) return close();
+      remember('open', { hash: location.hash, program: ctx.program, person: pid });
       const e = ctx.entry(pid), events = ctx.events(pid), i = queue.indexOf(pid), next = ctx.person(queue[i + 1]);
       const closed = !me.is_admin && e.status === 'attended';
       sheet.innerHTML = `<header><div><h2>${esc(p.name)}</h2><p class="muted">${esc([p.unit, p.type, tierText(p)].filter(Boolean).join(' · '))}</p></div>
@@ -804,7 +839,10 @@ function followSheet(ctx, queue, first, reached) {
     if (reached) tried(reached);
     // Opened by a tap that also leaves for the dialer or WhatsApp: it appears at once, so the phone never
     // catches it half-way through sliding in.
-  }, reached ? 'side instant' : 'side');
+  }, reached || instant ? 'side instant' : 'side').finally(() => {
+    // Closed by the person, not by the screen being redrawn under it.
+    if (mine === visit) remember('open', null);
+  });
 }
 
 // The top of each of a program's pages: its name and date, the page's own button, and the switch between pages.
@@ -892,6 +930,7 @@ async function programScreen(id, current) {
       <button class="btn" data-assign>Assign caller</button><button class="btn primary" data-record>Record</button>` : '';
   }
   function draw() {
+    keepView(`program:${id}`, f, sort);
     drawCounts();
     const list = visible();
     $('#shown').textContent = plural(list.length);
@@ -929,6 +968,7 @@ async function programScreen(id, current) {
     });
   }
 
+  restoreView(`program:${id}`, f, sort, cols);
   const relabel = wireTools(f, defs, () => { chosen.clear(); draw(); });
   $('#thead').onclick = (e) => { const b = e.target.closest('[data-sort]'); if (b) { tapSort(sort, b.dataset.sort); resort(); } };
   $('#sort').onclick = () => sortMenu(cols, sort, resort);
@@ -970,6 +1010,7 @@ async function programScreen(id, current) {
       return [p.id, p.name, p.phone, p.unit, p.type, p.tier, p.tier && tierMeaning(p.tier), nameOf(e.caller_id), STATUS[e.status], stamp(e.follow_up_at), tries(log), stamp(log.at(-1)?.at), log.findLast((v) => v.note)?.note];
     }));
   draw();
+  reopen(ctx, () => visible().map((p) => p.id), (pid) => people.some((p) => p.id === pid), () => { if (current()) draw(); });
 }
 
 // ---------- a caller's list ----------
@@ -1195,9 +1236,11 @@ async function callsScreen(_, current) {
       $('[data-sorting]', section).classList.toggle('on', !!sort.key);
       draw();
     };
-    const only = new Set();
+    const kept = recall(`calls:${pid}`), only = new Set(kept?.f?.status || []);
+    if (kept?.sort?.key in cols) Object.assign(sort, kept.sort);
     const shown = () => list.filter((r) => inStatus(r, only));
     const draw = () => {
+      keepView(`calls:${pid}`, { status: only }, sort);
       const counts = tally(list), left = list.filter((r) => OPEN.includes(r.status)).length;
       prune(only, counts, true);
       $('[data-left]', section).textContent = left ? `${left} of ${list.length} to follow up` : `All ${list.length} answered`;
@@ -1207,7 +1250,8 @@ async function callsScreen(_, current) {
       $('.list', section).innerHTML = shown().map((r) => `<div class="call" data-id="${r.id}"><button class="who" data-open><span><span class="name">${esc(r.name)}</span><small>${esc(r.unit)} · ${esc(r.type)}</small></span>${state(r, events.get(r.id))}</button>
         <div class="phone num muted">${esc(showPhone(r.phone))}</div><div class="reach">${contactButtons(r)}</div></div>`).join('');
     };
-    draw();
+    sort.key ? resort() : draw();
+    reopen(ctx, () => shown().map((r) => r.id), (id) => byId.has(id), () => { if (current()) draw(); });
     section.onclick = async (e) => {
       const chip = e.target.closest('[data-s]'), card = e.target.closest('.call');
       if (chip) { tapChip(only, chip.dataset.s); return draw(); }
@@ -1248,6 +1292,7 @@ async function peopleScreen(_, current) {
     $('#sort').classList.toggle('on', !!sort.key);
   };
   const draw = () => {
+    keepView('people', f, sort);
     const list = visible();
     $('#shown').textContent = list.length === people.length ? plural(list.length) : `${list.length} of ${plural(people.length)}`;
     $('#list').innerHTML = list.map((p) => {
@@ -1258,6 +1303,7 @@ async function peopleScreen(_, current) {
       ${[p.unit, p.type].map((v) => `<span class="col">${esc(v)}</span>`).join('')}<span class="col num">${esc(showPhone(p.phone))}</span><span class="col">${esc(p.status)}</span>${[p.location, p.blood_group, login].map((v) => `<span class="col xl">${esc(v)}</span>`).join('')}</div>`;
     }).join('') || '<p class="empty">Nobody matches these filters.</p>';
   };
+  restoreView('people', f, sort, cols);
   wireTools(f, defs, draw);
   const resort = () => { drawHead(); draw(); };
   $('#thead').onclick = (e) => { const b = e.target.closest('[data-sort]'); if (b) { tapSort(sort, b.dataset.sort); resort(); } };
