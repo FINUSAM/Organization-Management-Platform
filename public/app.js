@@ -275,7 +275,10 @@ function dialog(html, setup, kind = '') {
       if (done) return;
       done = true;
       if (d.contains($('#toast'))) document.body.append($('#toast'));
-      d.remove(); resolve(result);
+      // It is closed and out of the way at once; it stays in the page a moment longer only so it can slide away.
+      d.inert = true;
+      setTimeout(() => d.remove(), 400);
+      resolve(result);
     };
     const close = (r) => { result = r; d.close(); finish(); };
     d.addEventListener('close', finish);
@@ -326,12 +329,19 @@ function setup() {
 
 function account() {
   dialog(`${dialogHead(me.name, me.is_admin ? 'Admin' : 'Caller')}
-    ${me.is_admin ? `<section><h3>Settings</h3><div class="menu"><button data-duties><span class="grow">Responsibilities</span>${icon('next')}</button></div></section><h3>Password</h3>` : ''}
+    <section><h3>Appearance</h3><div class="switch" role="group" aria-label="Appearance">${[['system', 'System'], ['light', 'Light'], ['dark', 'Dark']].map(([k, label]) => `<button type="button" data-theme="${k}" aria-pressed="${window.theme() === k}">${label}</button>`).join('')}</div></section>
+    ${me.is_admin ? `<section><h3>Settings</h3><div class="menu"><button data-duties><span class="grow">Responsibilities</span>${icon('next')}</button></div></section>` : ''}<h3>Password</h3>
     <form class="grid2"><label class="field wide">Current password<input name="current" type="password" autocomplete="current-password" required></label>
     <label class="field wide">New password (at least 8 characters)<input name="password" type="password" minlength="8" autocomplete="new-password" required></label>
     <p class="error wide" role="alert"></p><div class="actions wide"><button class="btn" type="button" data-out>Log out</button><button class="btn primary">Change password</button></div></form>`,
   (d, close) => {
     onSubmit($('form', d), async (f) => { await api('POST', '/password', f); close(); toast('Password changed'); });
+    $('.switch', d).onclick = (e) => {
+      const b = e.target.closest('[data-theme]');
+      if (!b) return;
+      window.setTheme(b.dataset.theme);
+      $$('[data-theme]', d).forEach((x) => x.setAttribute('aria-pressed', x === b));
+    };
     if (me.is_admin) $('[data-duties]', d).onclick = async () => { close(); await responsibilitiesDialog(); if (location.hash.startsWith('#/team/')) go(); };
     $('[data-out]', d).onclick = async () => {
       await sync();
@@ -672,7 +682,9 @@ function followSheet(ctx, queue, first, reached) {
     });
     render();
     if (reached) tried(reached);
-  }, 'side');
+    // Opened by a tap that also leaves for the dialer or WhatsApp: it appears at once, so the phone never
+    // catches it half-way through sliding in.
+  }, reached ? 'side instant' : 'side');
 }
 
 // The top of each of a program's pages: its name and date, the page's own button, and the switch between pages.

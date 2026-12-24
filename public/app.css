@@ -1,6 +1,7 @@
 /* Colour is kept for one job: call status. Everything else is ink on paper. */
 :root {
   color-scheme: light dark;
+  --ease: cubic-bezier(.32, .72, 0, 1); /* quick off the mark, soft landing: the curve iOS sheets use */
   --bg: light-dark(#fff, #121413);
   --soft: light-dark(#f4f5f4, #1d201f);
   --ink: light-dark(#171a19, #eef0ef);
@@ -24,7 +25,12 @@ h3 { font-size: .875rem; font-weight: 500; color: var(--muted); }
 h1 { font-size: 1.6rem; line-height: 1.2; letter-spacing: -.02em; font-weight: 680; text-wrap: balance; }
 h2 { font-size: 1.1rem; font-weight: 650; }
 button, input, select, textarea { font: inherit; color: inherit; }
-button { cursor: pointer; -webkit-tap-highlight-color: transparent; touch-action: manipulation; }
+:root[data-theme=light] { color-scheme: light; }
+:root[data-theme=dark] { color-scheme: dark; }
+a, button { cursor: pointer; -webkit-tap-highlight-color: transparent; touch-action: manipulation; }
+/* Pressing: whatever is touched dims at once and eases back when let go. */
+a, button { transition: opacity .3s var(--ease); }
+:is(a, button):active:not(:disabled) { opacity: .5; transition: none; }
 a { color: inherit; }
 :focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
 [hidden] { display: none !important; }
@@ -46,9 +52,9 @@ main { padding: calc(1.1rem + env(safe-area-inset-top)) var(--pad) calc(var(--ba
 
 /* controls */
 .btn { border: 0; background: var(--soft); border-radius: .75rem; padding: 0 1.1rem; min-height: 3rem; display: inline-flex; align-items: center; justify-content: center; gap: .5rem; white-space: nowrap; text-decoration: none; }
-.btn:hover { background: var(--line); }
+@media (hover: hover) { .btn:hover { background: var(--line); } }
 .btn.primary { background: var(--ink); color: var(--bg); font-weight: 600; }
-.btn.primary:hover { opacity: .88; }
+@media (hover: hover) { .btn.primary:hover:not(:active) { opacity: .88; } }
 .btn.danger { color: var(--red); }
 .btn.square { width: 3rem; padding: 0; flex: none; }
 .btn:disabled { opacity: .5; cursor: default; }
@@ -61,8 +67,8 @@ textarea { min-height: 5.5rem; resize: vertical; }
 .field > * { font-size: 1rem; color: var(--ink); }
 .check { display: flex; align-items: center; gap: .7rem; min-height: 3rem; }
 .switch { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; background: var(--soft); border-radius: .75rem; padding: .2rem; }
-.switch a { display: grid; place-items: center; min-height: 2.6rem; padding: 0 1.4rem; border-radius: .6rem; text-decoration: none; color: var(--muted); }
-.switch [aria-current] { background: var(--bg); color: var(--ink); font-weight: 600; box-shadow: 0 1px 3px rgb(0 0 0 / .1); }
+.switch a, .switch button { border: 0; background: none; display: grid; place-items: center; min-height: 2.6rem; padding: 0 1.4rem; border-radius: .6rem; text-decoration: none; color: var(--muted); }
+.switch [aria-current], .switch [aria-pressed=true] { background: var(--bg); color: var(--ink); font-weight: 600; box-shadow: 0 1px 3px rgb(0 0 0 / .1); }
 
 /* search, filters and status chips stay in reach while scrolling */
 .tools { position: sticky; top: 0; z-index: 3; background: var(--bg); display: grid; gap: .6rem; grid-template-columns: minmax(0, 1fr); padding: .5rem 0; }
@@ -74,7 +80,7 @@ textarea { min-height: 5.5rem; resize: vertical; }
 .filters.open { display: grid; }
 .filters .link { grid-column: 1 / -1; justify-self: start; }
 .pickf { justify-content: space-between; min-width: 0; padding: 0 .7rem 0 .85rem; background: var(--bg); border: 1px solid var(--line); }
-.pickf:hover { background: var(--soft); }
+@media (hover: hover) { .pickf:hover { background: var(--soft); } }
 .pickf span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .pickf .icon { width: 1.1rem; height: 1.1rem; color: var(--muted); }
 .pickf.on { border-color: var(--ink); font-weight: 600; }
@@ -185,7 +191,7 @@ textarea { min-height: 5.5rem; resize: vertical; }
 .keys { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: .5rem; }
 .keys button { display: grid; justify-items: center; align-content: center; gap: .3rem; min-height: 4.5rem; padding: .5rem .3rem; border: 1px solid var(--line); border-radius: .9rem; background: none; font-size: .9rem; line-height: 1.2; text-align: center; }
 .keys .icon { color: var(--s); }
-.keys button:hover { background: var(--soft); }
+@media (hover: hover) { .keys button:hover { background: var(--soft); } }
 .keys button:disabled { opacity: .5; cursor: default; }
 .keys [aria-pressed=true] { background: var(--s); border-color: var(--s); color: var(--bg); font-weight: 600; }
 .keys [aria-pressed=true] .icon { color: inherit; }
@@ -226,9 +232,21 @@ td.zero { color: var(--grey); }
 
 /* dialogs: sheets from the bottom on phones */
 dialog { border: 0; padding: 0; background: var(--bg); color: var(--ink); width: min(100%, 40rem); max-width: none; margin: auto auto 0; max-height: 92dvh; border-radius: 1.25rem 1.25rem 0 0; box-shadow: 0 0 60px rgb(0 0 0 / .25); overscroll-behavior: contain; }
+dialog { position: fixed; inset: 0; }
 dialog::backdrop { background: rgb(0 0 0 / .4); }
-dialog[open] { animation: rise .2s ease-out; }
-@keyframes rise { from { translate: 0 2rem; opacity: 0; } }
+/* Arriving: the sheet slides up whole (it never fades, so it is never see-through) while the page dims behind it. */
+dialog[open] { animation: rise .34s var(--ease); }
+dialog[open]::backdrop { animation: dim .3s ease-out; }
+@keyframes rise { from { translate: 0 100%; } }
+@keyframes dim { from { opacity: 0; } }
+dialog.instant[open], dialog.instant[open]::backdrop { animation: none; }
+/* Leaving: it slides away while the page under it can already be used. Browsers that cannot do this close it at once. */
+@supports (overlay: auto) {
+  dialog { translate: 0 100%; transition: translate .26s var(--ease), overlay .26s allow-discrete, display .26s allow-discrete; }
+  dialog[open] { translate: none; transition: none; }
+  dialog::backdrop { opacity: 0; transition: opacity .26s ease-out, overlay .26s allow-discrete, display .26s allow-discrete; }
+  dialog[open]::backdrop { opacity: 1; transition: none; }
+}
 .sheet { padding: 0 var(--pad) calc(1.25rem + env(safe-area-inset-bottom)); display: grid; gap: 1.1rem; grid-template-columns: minmax(0, 1fr); }
 .sheet > header { position: sticky; top: 0; z-index: 2; background: var(--bg); display: flex; align-items: center; gap: .5rem; padding: 1rem 0 .4rem; }
 .sheet > header > div { flex: 1; min-width: 0; }
@@ -242,7 +260,7 @@ dialog[open] { animation: rise .2s ease-out; }
 .error { color: var(--red); } .error:empty { display: none; }
 .menu { display: grid; margin-inline: calc(var(--pad) * -1); }
 .menu > button, .pick button { display: flex; align-items: center; gap: .85rem; width: 100%; min-height: 3.4rem; padding: .4rem var(--pad); border: 0; border-top: 1px solid var(--line); background: none; text-align: left; }
-.menu > button:hover, .pick button:hover { background: var(--soft); }
+@media (hover: hover) { .menu > button:hover, .pick button:hover { background: var(--soft); } }
 .menu .grow, .pick .grow { flex: 1; min-width: 0; }
 .menu [aria-pressed=true] { font-weight: 650; }
 .pick { height: 55dvh; overflow: auto; margin-inline: calc(var(--pad) * -1); }
@@ -250,8 +268,8 @@ hr { border: 0; border-top: 1px solid var(--line); width: 100%; margin: .4rem 0;
 .gate { min-height: 100dvh; display: grid; align-items: center; justify-items: center; padding: 1.5rem; }
 .gate form { width: min(24rem, 100%); display: grid; gap: 1.1rem; }
 .gate h1 { font-size: 1.9rem; margin-bottom: .3rem; }
-#toast { position: fixed; left: 50%; bottom: calc(var(--bar) + 1rem); translate: -50% 0; background: var(--ink); color: var(--bg); padding: .75rem 1.1rem; border-radius: .75rem; opacity: 0; pointer-events: none; transition: opacity .15s; z-index: 20; width: max-content; max-width: 90vw; }
-#toast.on { opacity: 1; }
+#toast { position: fixed; left: 50%; bottom: calc(var(--bar) + 1rem); translate: -50% .75rem; background: var(--ink); color: var(--bg); padding: .75rem 1.1rem; border-radius: .75rem; opacity: 0; pointer-events: none; transition: opacity .2s ease-out, translate .3s var(--ease); z-index: 20; width: max-content; max-width: 90vw; }
+#toast.on { opacity: 1; translate: -50% 0; }
 #toast.on:has(button) { pointer-events: auto; }
 #toast button { background: none; border: 0; color: inherit; font-weight: 650; text-decoration: underline; text-underline-offset: .2em; margin: -.75rem -.6rem -.75rem .6rem; padding: .75rem .6rem; }
 
@@ -333,7 +351,18 @@ hr { border: 0; border-top: 1px solid var(--line); width: 100%; margin: .4rem 0;
   dialog.side { margin: 0 0 0 auto; width: 38rem; height: 100dvh; max-height: none; border-radius: 0; }
   .sheet { padding-bottom: 1.75rem; } .sheet > header { padding-top: 1.5rem; }
   .side .sheet { padding-bottom: 3rem; }
-  @keyframes rise { from { opacity: 0; } }
+  /* On a wide screen a dialog fades in at the centre, and a side panel slides in from the right. */
+  @keyframes rise { from { opacity: 0; scale: .97; } }
+  @keyframes slide { from { translate: 100% 0; } }
+  dialog[open] { animation-duration: .2s; }
+  dialog.side[open] { animation: slide .34s var(--ease); }
+  dialog.instant[open] { animation: none; }
+  @supports (overlay: auto) {
+    dialog { translate: none; opacity: 0; scale: .97; transition: opacity .16s ease-out, scale .16s ease-out, overlay .16s allow-discrete, display .16s allow-discrete; }
+    dialog[open] { opacity: 1; scale: 1; }
+    dialog.side { opacity: 1; scale: 1; translate: 100% 0; transition: translate .26s var(--ease), overlay .26s allow-discrete, display .26s allow-discrete; }
+    dialog.side[open] { translate: none; transition: none; }
+  }
   .gate form { width: 26rem; }
   .gate h1 { font-size: 2.4rem; }
 }
@@ -354,7 +383,7 @@ hr { border: 0; border-top: 1px solid var(--line); width: 100%; margin: .4rem 0;
   .figures { grid-template-columns: repeat(8, minmax(0, 1fr)); }
   html { font-size: 118.75%; }
 }
-@media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+@media (prefers-reduced-motion: reduce) { *, *::backdrop { transition: none !important; animation: none !important; } }
 .history { display: flex; justify-content: space-between; align-items: center; gap: 1rem; padding: .5rem 0; border-bottom: 1px solid var(--line); }
 .history:last-child { border: 0; }
 
