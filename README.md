@@ -12,9 +12,30 @@ It is built for phones first, with a larger layout on desktop, and runs on Cloud
 - **Follow-up** — record what happened with one tap: messaged, called but no answer, will tell later, coming, reconfirmed, not coming, attended. The app works out each person's status from this history.
 - **Call-backs** — when someone says "I'll tell you later", set a time. They show up under "Due now" when it arrives.
 - **My calls** — each caller sees only the people assigned to them, with Call and WhatsApp buttons.
-- **Responsibilities** — put people in charge of things in a program, such as convenor, food, delegation or media. Admins can add more to the list at any time.
+- **Responsibilities** — put people in charge of things in a program, such as convenor, food, delegation or media. Admins can add more to the list at any time, and set aside the ones a program does not need.
+- **Agenda** — list what happens in a program, in order, with the time and who does it.
+- **Works offline** — keep working without a connection; changes are sent when it is back. See [Working offline](#working-offline).
 - **Overview** — live counts of members by unit, type, tier and status.
 - **Export** — download lists as a spreadsheet (.xlsx), or copy them as plain text to share in a chat.
+
+## Working offline
+
+The app keeps working without an internet connection.
+
+- **Reading:** pages you have opened are saved on your device and shown again when there is no connection.
+- **Changing:** follow-up entries, caller assignments, responsibilities, the agenda and a person's details can be changed offline. They wait on the device and are sent, in order, when the connection is back.
+- **Needs a connection:** logging in, logins and passwords, adding or deleting people, and creating or deleting programs.
+
+When two people change the same thing, these rules decide the result:
+
+| What changed | Result |
+|---|---|
+| Follow-up entries | Both are kept. The status follows whichever happened last, by the time it was made, not the time it was sent. |
+| A person's details, an agenda item | Merged field by field. If someone else changed the same field first, their value stays and you are told yours was not used. |
+| Caller, responsibilities, agenda order | The change that reaches the server last wins. |
+| Something the server refuses (for example, the item was deleted) | Listed for you under "Could not be saved", never dropped silently. |
+
+A change is never applied twice, even if it has to be sent again.
 
 ## Roles
 
@@ -112,7 +133,7 @@ Then add the first person and create the admin login the same way as in "Getting
 | Path | What it holds |
 | --- | --- |
 | `src/` | The API: logins, people, programs, follow-up and responsibilities |
-| `public/` | The screens: one HTML page, one stylesheet and one script |
+| `public/` | The screens: one HTML page, one stylesheet, the app script, the offline queue (`offline.js`) and a service worker (`sw.js`) |
 | `migrations/` | Database changes, applied in order |
 | `test/` | API tests |
 | `scripts/` | A helper for importing an existing member list |
@@ -122,6 +143,7 @@ Then add the first person and create the admin login the same way as in "Getting
 
 Follow-up is stored as a history, not as a single field. Every attempt or answer is saved as an event, and a person's status is worked out from their events:
 
+- Tapping Call or WhatsApp records the attempt by itself. An answer recorded afterwards is added on top.
 - The latest answer wins.
 - A call-back gives way to the next attempt made at or after its time.
 - Removing an event steps the status back to what it was before.
@@ -143,6 +165,7 @@ For now they also need a private member list that is not part of this repository
 - Passwords are stored hashed, never as plain text.
 - Repeated wrong passwords are blocked for a while.
 - Callers can only read the people assigned to them.
+- Pages saved for offline use stay on the device and are removed when you log out.
 - Member data and secrets are never committed. Keep `.dev.vars` and the `data/` folder out of version control.
 
 ## Contributing
