@@ -9,3 +9,7 @@ window.setTheme = (choice) => {
   document.querySelectorAll('meta[name=theme-color]').forEach((m, i) => { m.content = (forced || (i ? 'dark' : 'light')) === 'dark' ? '#121413' : '#ffffff'; });
 };
 window.setTheme(window.theme());
+
+// Asks for a newer version of the app once it has opened. It is asked from here, the first script to run,
+// so that it still happens if a later script fails.
+if ('serviceWorker' in navigator) setTimeout(() => navigator.serviceWorker.ready.then((r) => r.active?.postMessage('check')), 2000);

@@ -1,10 +1,18 @@
 // Keeps a copy of the app itself (not its data) on the device, and opens the app from that copy,
 // so it starts at once and works without a connection. A newer version is downloaded in the
-// background each time the app is opened or brought back to the front, and the page is told when it is ready.
-const CACHE = 'app-v3';
+// background each time the app is opened or brought back to the front (the page asks for it), and the page
+// is told when it is ready.
+const CACHE = 'app-v4';
 const FILES = ['/', '/app.js', '/offline.js', '/theme.js', '/app.css', '/xlsx.js', '/icon.svg', '/manifest.webmanifest'];
 
-self.addEventListener('install', (e) => e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES)).then(() => self.skipWaiting())));
+self.addEventListener('install', (e) => {
+  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES)).then(() => self.skipWaiting()));
+  // Where the browser can, it hands over the kept files without even starting this worker, which is what
+  // takes the time when the app is opened cold. Elsewhere the fetch handler below does the same job.
+  try {
+    e.addRoutes?.(FILES.map((f) => ({ condition: { urlPattern: new URLPattern({ pathname: f }), requestMethod: 'GET' }, source: { cacheName: CACHE } })))?.catch(() => {});
+  } catch { /* no routes in this browser */ }
+});
 self.addEventListener('activate', (e) => e.waitUntil(Promise.all([
   self.clients.claim(), caches.keys().then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k)))),
 ])));
@@ -31,8 +39,7 @@ self.addEventListener('message', (e) => { if (e.data === 'check') e.waitUntil(re
 self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url);
   if (e.request.method !== 'GET' || url.origin !== location.origin || url.pathname.startsWith('/api/')) return;
-  const opening = e.request.mode === 'navigate', key = opening ? '/' : url.pathname;
+  const key = e.request.mode === 'navigate' ? '/' : url.pathname;
   if (!FILES.includes(key)) return;
-  if (opening) e.waitUntil(refresh());
   e.respondWith(caches.open(CACHE).then((cache) => cache.match(key)).then((kept) => kept || fetch(e.request)));
 });
