@@ -129,7 +129,7 @@ try {
     assert.equal(back.entries[0].status, 'waiting');
     back = await undo(back.events.map((e) => e.id));
     assert.equal(back.entries[0].status, 'new'); assert.equal(back.events.length, 0);
-    assert.equal((await admin('POST', '/programs/1/undo', { event_ids: [999999] })).status, 403);
+    assert.deepEqual((await admin('POST', '/programs/1/undo', { event_ids: [999999] })).data, { entries: [], events: [] });
     // Once the call-back time has come, trying again and not getting through shows as that.
     const due = (await log('later', { follow_up_at: '2026-01-01T10:00:00Z' })).data;
     assert.equal(due.entries[0].status, 'later');
@@ -174,7 +174,7 @@ try {
     assert.equal((await caller('GET', '/my-calls')).data.rows.find((r) => r.id === 57).status, 'attended');
   });
   await check('caller is refused on every admin route', async () => {
-    for (const [m, p, b] of [['GET', '/people'], ['POST', '/people', {}], ['PUT', '/people/22', {}], ['DELETE', '/people/57'], ['PUT', '/people/22/access', { can_login: true, is_admin: true }], ['GET', '/people/57/history'], ['GET', '/programs'], ['POST', '/programs', {}], ['GET', '/programs/1'], ['PUT', '/programs/1', {}], ['DELETE', '/programs/1'], ['PUT', '/programs/1/entries', { person_ids: [57], caller_id: 22 }], ['GET', '/responsibilities'], ['POST', '/responsibilities', {}], ['PUT', '/responsibilities/1', {}], ['DELETE', '/responsibilities/1'], ['GET', '/programs/1/team'], ['PUT', '/programs/1/team', {}]]) assert.equal((await caller(m, p, b)).status, 403, m + p);
+    for (const [m, p, b] of [['GET', '/people'], ['POST', '/people', {}], ['PUT', '/people/22', {}], ['DELETE', '/people/57'], ['PUT', '/people/22/access', { can_login: true, is_admin: true }], ['GET', '/people/57/history'], ['GET', '/programs'], ['POST', '/programs', {}], ['GET', '/programs/1'], ['PUT', '/programs/1', {}], ['DELETE', '/programs/1'], ['PUT', '/programs/1/entries', { person_ids: [57], caller_id: 22 }], ['GET', '/responsibilities'], ['POST', '/responsibilities', {}], ['PUT', '/responsibilities/1', {}], ['DELETE', '/responsibilities/1'], ['GET', '/programs/1/team'], ['PUT', '/programs/1/team', {}], ['PUT', '/programs/1/needed', {}], ['GET', '/programs/1/agenda'], ['POST', '/programs/1/agenda', {}], ['PUT', '/agenda/1', {}], ['DELETE', '/agenda/1'], ['PUT', '/programs/1/agenda/order', {}]]) assert.equal((await caller(m, p, b)).status, 403, m + p);
   });
   await check('requests from another website are blocked', async () => {
     assert.equal((await admin('POST', '/programs', { name: 'x' }, { Origin: 'https://evil.example' })).status, 403);
@@ -240,11 +240,93 @@ try {
     const page = (await admin('GET', '/programs/1/team')).data;
     assert.equal(page.name, (await admin('GET', '/programs/1')).data.name); assert.equal(page.roles.length, 3);
     assert.equal(page.responsibilities.find((r) => r.id === food).used, 2);
+    const need = (responsibility_id, needed, program = 1) => admin('PUT', `/programs/${program}/needed`, { responsibility_id, needed });
+    assert.deepEqual(page.skipped, []);
+    await need(food, false); assert.deepEqual((await need(food, false)).data.skipped, [food]);
+    const off = (await admin('GET', '/programs/1/team')).data;
+    assert.deepEqual(off.skipped, [food]); assert.equal(off.roles.length, 3);
+    const other = (await admin('POST', '/programs', { name: 'Other', date: '' })).data.id;
+    assert.deepEqual((await admin('GET', `/programs/${other}/team`)).data.skipped, []);
+    assert.equal((await admin('DELETE', `/programs/${other}`)).status, 200);
+    assert.equal((await need(999, false)).status, 404); assert.equal((await need(food, false, 999)).status, 404);
+    assert.deepEqual((await need(food, true)).data.skipped, []);
+    await need(stage, false);
     assert.equal((await give(food, 82, false)).data.roles.length, 2);
     assert.equal((await admin('DELETE', `/responsibilities/${stage}`)).status, 200);
-    assert.deepEqual((await admin('GET', '/programs/1/team')).data.roles, [{ responsibility_id: food, person_id: 57 }]);
+    const left = (await admin('GET', '/programs/1/team')).data;
+    assert.deepEqual(left.roles, [{ responsibility_id: food, person_id: 57 }]); assert.deepEqual(left.skipped, []);
     assert.equal((await anon('GET', '/responsibilities')).status, 401);
     await give(food, 57, false);
+  });
+  await check('agenda: items keep their order, can be edited, moved and removed', async () => {
+    const add = (b, program = 1) => admin('POST', `/programs/${program}/agenda`, b);
+    assert.deepEqual((await admin('GET', '/programs/1/agenda')).data.items, []);
+    const first = await add({ title: ' Welcome ', start_time: '10:00', lead: 'A guest', notes: '' });
+    assert.equal(first.status, 201); assert.equal(first.data.id, first.data.items[0].id);
+    assert.deepEqual(first.data.items.map((x) => [x.start_time, x.title, x.lead, x.notes]), [['10:00', 'Welcome', 'A guest', null]]);
+    await add({ title: 'Talk' }); const three = (await add({ title: 'Closing', start_time: '11:30' })).data.items;
+    assert.deepEqual(three.map((x) => x.title), ['Welcome', 'Talk', 'Closing']); assert.equal(three[1].start_time, null);
+    for (const b of [{ title: '' }, { title: 'X', start_time: '25:00' }, { title: 'X', start_time: '9am' }]) assert.equal((await add(b)).status, 400);
+    assert.equal((await add({ title: 'X' }, 999)).status, 404);
+    const [a, b, c] = three.map((x) => x.id);
+    const edited = (await admin('PUT', `/agenda/${b}`, { title: 'Main talk', start_time: '10:15', lead: '', notes: 'Bring the projector' })).data.items[1];
+    assert.deepEqual([edited.title, edited.start_time, edited.lead, edited.notes], ['Main talk', '10:15', null, 'Bring the projector']);
+    assert.equal((await admin('PUT', '/agenda/999', { title: 'X' })).status, 404);
+    const order = (ids) => admin('PUT', '/programs/1/agenda/order', { ids });
+    assert.deepEqual((await order([c, a, b])).data.items.map((x) => x.id), [c, a, b]);
+    assert.equal((await order('x')).status, 400);
+    assert.deepEqual((await order([b, 999, b])).data.items.map((x) => x.id), [b, c, a]);
+    assert.deepEqual((await order([c, a, b])).data.items.map((x) => x.id), [c, a, b]);
+    assert.deepEqual((await admin('DELETE', `/agenda/${a}`)).data.items.map((x) => x.id), [c, b]);
+    assert.equal((await admin('DELETE', `/agenda/${a}`)).status, 404);
+    assert.deepEqual((await add({ title: 'Tea' })).data.items.map((x) => x.title), ['Closing', 'Main talk', 'Tea']);
+    const other = (await admin('POST', '/programs', { name: 'Other', date: '' })).data.id;
+    await add({ title: 'Only here' }, other);
+    assert.equal((await admin('GET', '/programs/1/agenda')).data.items.length, 3);
+    assert.equal((await admin('DELETE', `/programs/${other}`)).status, 200);
+    assert.equal((await admin('GET', `/programs/${other}/agenda`)).status, 404);
+    assert.equal((await anon('GET', '/programs/1/agenda')).status, 401);
+    for (const x of (await admin('GET', '/programs/1/agenda')).data.items) await admin('DELETE', `/agenda/${x.id}`);
+  });
+  await check('changes sent late: applied once, ordered by when they happened, clashes reported', async () => {
+    const op = () => ({ 'X-Op': crypto.randomUUID() });
+    const g = (await admin('POST', '/programs', { name: 'Late', date: '' })).data.id;
+    const log = (body, headers) => admin('POST', `/programs/${g}/log`, { person_ids: [57], ...body }, headers);
+    const h = op(), one = await log({ kind: 'coming' }, h), two = await log({ kind: 'coming' }, h);
+    assert.deepEqual(two.data, one.data); assert.equal(two.status, one.status);
+    assert.equal((await admin('GET', `/programs/${g}`)).data.events.length, 1);
+    assert.equal((await log({ kind: 'coming' }, { 'X-Op': 'not-an-id' })).status, 200);
+    assert.equal((await admin('GET', `/programs/${g}`)).data.events.length, 2);
+    const late = (await log({ kind: 'not_coming', at: new Date(Date.now() - 3600e3).toISOString() }, op())).data;
+    assert.equal(late.entries[0].status, 'coming');
+    assert.deepEqual(late.events.map((v) => v.kind), ['not_coming', 'coming', 'coming']);
+    const missed = (await log({ kind: 'later', follow_up_at: new Date(Date.now() - 1800e3).toISOString(), at: new Date(Date.now() - 7200e3).toISOString() }, op())).data;
+    assert.equal(missed.entries[0].status, 'coming'); assert.equal(missed.events[0].kind, 'later');
+    const odd = (await log({ kind: 'message', at: '2099-01-01T00:00:00Z' }, op())).data;
+    assert.ok(Date.parse(odd.events.at(-1).at) < Date.now() + 5000); assert.equal(odd.entries[0].status, 'coming');
+    const gone = { event_ids: one.data.event_ids };
+    assert.equal((await admin('POST', `/programs/${g}/undo`, gone)).status, 200);
+    const again = await admin('POST', `/programs/${g}/undo`, gone);
+    assert.equal(again.status, 200); assert.deepEqual(again.data, { entries: [], events: [] });
+
+    const p = (await admin('GET', '/people')).data.people.find((x) => x.id === 57);
+    const form = (x) => Object.fromEntries(['name', 'phone', 'unit', 'type', 'blood_group', 'to_be_member', 'tier', 'available_until', 'status', 'location', 'notes'].map((k) => [k, x[k] ?? '']));
+    assert.equal((await admin('PUT', '/people/57', { ...form(p), location: 'Online place', notes: 'Online note' })).data.notes, 'Online note');
+    const merged = (await admin('PUT', '/people/57', { ...form(p), name: p.name + ' Jr', notes: 'Offline note', _base: p }, op())).data;
+    assert.deepEqual([merged.name, merged.location, merged.notes], [p.name + ' Jr', 'Online place', 'Online note']);
+    assert.deepEqual(merged.conflicts, [{ field: 'notes', yours: 'Offline note', theirs: 'Online note' }]);
+    const agreed = (await admin('PUT', '/people/57', { ...form(p), notes: 'Online note', _base: p }, op())).data;
+    assert.equal(agreed.conflicts, undefined); assert.equal(agreed.name, p.name + ' Jr');
+    const back = (await admin('PUT', '/people/57', form(p))).data;
+    assert.deepEqual([back.name, back.location, back.notes], [p.name, p.location, p.notes]);
+
+    const item = (await admin('POST', `/programs/${g}/agenda`, { title: 'Talk', lead: 'A' }, op())).data;
+    const base = item.items[0];
+    await admin('PUT', `/agenda/${item.id}`, { ...base, title: 'Main talk' });
+    const mixed = (await admin('PUT', `/agenda/${item.id}`, { ...base, title: 'Keynote', lead: 'B', start_time: '10:00', _base: base }, op())).data;
+    assert.deepEqual([mixed.items[0].title, mixed.items[0].lead, mixed.items[0].start_time], ['Main talk', 'B', '10:00']);
+    assert.deepEqual(mixed.conflicts, [{ field: 'title', yours: 'Keynote', theirs: 'Main talk' }]);
+    assert.equal((await admin('DELETE', `/programs/${g}`)).status, 200);
   });
   await check('password guessing is stopped', async () => {
     let last; for (let i = 0; i < 9; i++) last = await anon('POST', '/login', { phone: '+919000000000', password: 'guess' + i });
