@@ -11,9 +11,11 @@
 <link rel="manifest" href="/manifest.webmanifest">
 <script src="/theme.js"></script>
 <link rel="stylesheet" href="/app.css">
+<link rel="modulepreload" href="/app.js">
+<link rel="modulepreload" href="/offline.js">
 </head>
 <body>
-<div id="app"><p class="empty">Loading…</p></div>
+<div id="app"></div>
 <div id="toast" role="status" aria-live="polite"></div>
 <script type="module" src="/app.js"></script>
 </body>

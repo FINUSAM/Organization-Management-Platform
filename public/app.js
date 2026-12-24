@@ -89,7 +89,8 @@ const WAITED = 4000; // how long a change has to sit unsent before it is worth t
 let reader = null, changedElsewhere = false;
 async function api(method, path, body) {
   const get = method === 'GET';
-  if (get && reader) return reader(path);
+  // While a screen is being drawn from what is kept here, its reads come from the device. The login check never does.
+  if (get && reader && path !== '/me') return reader(path);
   const kind = !get && me ? offline.kindOf(method, path) : null, id = kind && crypto.randomUUID();
   const keep = () => {
     // A kept entry carries the time it was made, so it lands in the right place in the history.
@@ -160,7 +161,11 @@ async function check() {
 }
 addEventListener('online', check);
 addEventListener('offline', () => setOnline(false));
-document.addEventListener('visibilitychange', () => { if (!document.hidden) check(); });
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) return;
+  check();
+  navigator.serviceWorker?.controller?.postMessage('check');
+});
 setInterval(() => { if (!document.hidden) check(); }, 30000);
 
 // The line at the top of every page that says when the app is working from this device.
@@ -530,13 +535,31 @@ document.addEventListener('click', (e) => {
   visitHash(a.getAttribute('href'));
 });
 
+// Someone who has used the app on this device gets it straight away, drawn from what is kept here;
+// whether their login is still good is checked while they are already looking at it.
 async function start() {
+  const known = offline.remembered();
+  if (known) {
+    enter(known);
+    return void api('GET', '/me').then((r) => {
+      if (!r.user) return loggedOut();
+      if (r.user.id !== me.id) return enter(r.user);
+      const changed = r.user.is_admin !== me.is_admin || r.user.name !== me.name;
+      me = r.user; offline.use(me, KIND_NAMES);
+      if (changed) go();
+    }).catch(() => {});
+  }
+  app.innerHTML = `<div class="boot">${PLACEHOLDER}</div>`;
   const r = await api('GET', '/me');
-  me = r.user;
-  if (!me) return r.setup_needed ? setup() : signIn();
-  offline.use(me, Object.fromEntries(Object.entries(KIND).map(([k, v]) => [k, v[0]])));
+  if (!r.user) return r.setup_needed ? setup() : signIn();
+  enter(r.user);
+}
+const KIND_NAMES = Object.fromEntries(Object.entries(KIND).map(([k, v]) => [k, v[0]]));
+function enter(user) {
+  me = user;
+  offline.use(me, KIND_NAMES);
   app.innerHTML = '';
-  await go();
+  go();
   sync();
   setTimeout(keepForOffline, 1500);
 }
@@ -550,7 +573,17 @@ async function keepForOffline() {
     for (const g of programs.slice(0, 6)) await Promise.all(['', '/team', '/agenda'].map((page) => api('GET', `/programs/${g.id}${page}`)));
   } catch { /* whatever loaded is kept */ }
 }
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('/sw.js').catch(() => {});
+  // A newer version of the app has been downloaded. Use it now if they have not started on anything; otherwise offer it.
+  navigator.serviceWorker.addEventListener('message', (e) => {
+    if (e.data !== 'updated') return;
+    const last = Number(sessionStorage.getItem('reloaded')) || 0;
+    if (touched || $('dialog[open]') || Date.now() - last < 60000) return toast('A new version is ready', 'Refresh', async () => location.reload());
+    sessionStorage.setItem('reloaded', Date.now());
+    location.reload();
+  });
+}
 
 // ---------- programs ----------
 

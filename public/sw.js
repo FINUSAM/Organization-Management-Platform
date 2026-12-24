@@ -1,7 +1,7 @@
-// Keeps a copy of the app itself (not its data) so it opens without a connection.
-// The network is always tried first, so a new version is picked up as soon as there is one;
-// the kept copy is used when the network fails or takes too long.
-const CACHE = 'app-v2';
+// Keeps a copy of the app itself (not its data) on the device, and opens the app from that copy,
+// so it starts at once and works without a connection. A newer version is downloaded in the
+// background each time the app is opened or brought back to the front, and the page is told when it is ready.
+const CACHE = 'app-v3';
 const FILES = ['/', '/app.js', '/offline.js', '/theme.js', '/app.css', '/xlsx.js', '/icon.svg', '/manifest.webmanifest'];
 
 self.addEventListener('install', (e) => e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES)).then(() => self.skipWaiting())));
@@ -9,16 +9,30 @@ self.addEventListener('activate', (e) => e.waitUntil(Promise.all([
   self.clients.claim(), caches.keys().then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k)))),
 ])));
 
+// Downloads every file again and swaps them in only when all of them arrived and something changed,
+// so the kept copy is never a mix of two versions.
+let checking = null;
+function refresh() {
+  return checking ||= (async () => {
+    const cache = await caches.open(CACHE);
+    const fresh = await Promise.all(FILES.map((f) => fetch(f, { cache: 'no-cache' })));
+    if (fresh.some((r) => !r.ok)) return;
+    const [now, kept] = await Promise.all([
+      Promise.all(fresh.map((r) => r.clone().text())),
+      Promise.all(FILES.map(async (f) => (await cache.match(f))?.text())),
+    ]);
+    if (now.every((text, i) => text === kept[i])) return;
+    await Promise.all(FILES.map((f, i) => cache.put(f, fresh[i])));
+    for (const page of await self.clients.matchAll()) page.postMessage('updated');
+  })().catch(() => {}).finally(() => { checking = null; });
+}
+self.addEventListener('message', (e) => { if (e.data === 'check') e.waitUntil(refresh()); });
+
 self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url);
   if (e.request.method !== 'GET' || url.origin !== location.origin || url.pathname.startsWith('/api/')) return;
-  const key = e.request.mode === 'navigate' ? '/' : url.pathname;
-  const fresh = caches.open(CACHE).then((cache) => fetch(e.request).then((res) => {
-    if (res.ok) cache.put(key, res.clone());
-    return res;
-  }));
-  e.waitUntil(fresh.catch(() => {}));
-  e.respondWith(caches.match(key).then((kept) => (kept
-    ? Promise.race([fresh.catch(() => kept), new Promise((done) => setTimeout(() => done(kept), 4000))])
-    : fresh)));
+  const opening = e.request.mode === 'navigate', key = opening ? '/' : url.pathname;
+  if (!FILES.includes(key)) return;
+  if (opening) e.waitUntil(refresh());
+  e.respondWith(caches.open(CACHE).then((cache) => cache.match(key)).then((kept) => kept || fetch(e.request)));
 });
