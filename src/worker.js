@@ -79,12 +79,19 @@ async function readPerson(db, body) {
   };
 }
 
-function readProgram(body) {
-  const date = text(body.date);
-  // A plan may only have its month yet.
+// A plan may only have its month yet.
+function readDate(v) {
+  const date = text(v);
   if (date && (!/^\d{4}-\d{2}(-\d{2})?$/.test(date) || isNaN(Date.parse(date)))) fail(400, 'Check the date.');
-  return { name: text(body.name) || fail(400, 'Enter a program name.'), date };
+  return date;
 }
+// The date, and the other one it could be on when that is not settled, earlier one first.
+function readDates(body) {
+  const [date, alt] = [readDate(body.date), readDate(body.alt_date)];
+  if (alt && !date) fail(400, 'Choose the first date too.');
+  return !alt || alt === date ? [date, null] : [date, alt].sort();
+}
+const programName = (body) => text(body.name) || fail(400, 'Enter a program name.');
 
 // ---------- access ----------
 // Read on every request, so a change to someone's access counts from their next tap.
@@ -343,30 +350,54 @@ route('GET', '/people/:id/history', 'people.read', async ({ db, user, ids }) => 
 
 // ----- programs -----
 
+const PROGRAM = `g.id, g.name, g.date, g.alt_date, g.plan_note, g.ended_at, g.planned, g.dropped_at, g.drop_reason,
+  (SELECT json_group_array(json_object('id', m.id, 'from_date', m.from_date, 'from_alt', m.from_alt, 'to_date', m.to_date, 'to_alt', m.to_alt, 'reason', m.reason, 'at', m.at,
+    'by_name', (SELECT name FROM people WHERE id = m.by_id))) FROM (SELECT * FROM program_moves WHERE program_id = g.id ORDER BY id) m) AS moves`;
+const withMoves = (g) => ({ ...g, moves: JSON.parse(g.moves) });
 const findProgram = async (db, id) =>
-  await db.prepare('SELECT id, name, date, ended_at, planned FROM programs WHERE id = ?').bind(id).first() || fail(404, 'That program no longer exists.');
+  withMoves(await db.prepare(`SELECT ${PROGRAM} FROM programs g WHERE g.id = ?`).bind(id).first() || fail(404, 'That program no longer exists.'));
+
+// What records a change of date, or nothing if it is not one: settling on one of the two dates it could be on,
+// or on a day in the month it was planned for, is what was planned.
+function moveOf(db, user, before, [date, alt], reason) {
+  const possible = [before.date, before.alt_date].filter(Boolean), fits = (d) => possible.some((p) => d.startsWith(p));
+  if (!before.date || (date && fits(date) && (!alt || fits(alt)))) return [];
+  return [db.prepare('INSERT INTO program_moves (program_id, from_date, from_alt, to_date, to_alt, reason, by_id, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+    .bind(before.id, before.date, before.alt_date, date, alt, text(reason, 500), user.id, stamp(Date.now()))];
+}
 
 route('GET', '/programs', 'programs.read', async ({ db, user }) => {
   const [programs, counts] = await db.batch([
-    db.prepare(`SELECT g.id, g.name, g.date, g.ended_at, g.planned, EXISTS (SELECT 1 FROM program_reports r WHERE r.program_id = g.id) AS reported,
+    db.prepare(`SELECT ${PROGRAM}, EXISTS (SELECT 1 FROM program_reports r WHERE r.program_id = g.id) AS reported,
       (SELECT COUNT(*) FROM program_photos f WHERE f.program_id = g.id) AS photos FROM programs g ORDER BY g.date IS NULL, g.date DESC, g.id DESC`),
     db.prepare('SELECT program_id, status, COUNT(*) AS n, COUNT(caller_id) AS assigned FROM entries GROUP BY program_id, status'),
   ]);
   return json(programs.results.filter((g) => mayProgram(user, 'read', g.id)).map((g) => {
     const mine = counts.results.filter((c) => c.program_id === g.id);
-    return { ...g, assigned: mine.reduce((s, c) => s + c.assigned, 0), counts: Object.fromEntries(mine.map((c) => [c.status, c.n])) };
+    return { ...withMoves(g), assigned: mine.reduce((s, c) => s + c.assigned, 0), counts: Object.fromEntries(mine.map((c) => [c.status, c.n])) };
   }));
 });
 
 route('POST', '/programs', 'programs.write', async ({ db, body }) => {
-  const p = readProgram(body);
-  return json(await db.prepare('INSERT INTO programs (name, date, planned) VALUES (?, ?, ?) RETURNING id, name, date, ended_at, planned').bind(p.name, p.date, body.planned ? 1 : 0).first(), 201);
+  const { id } = await db.prepare('INSERT INTO programs (name, date, alt_date, plan_note, planned) VALUES (?, ?, ?, ?, ?) RETURNING id')
+    .bind(programName(body), ...readDates(body), text(body.plan_note, 500), body.planned ? 1 : 0).first();
+  return json(await findProgram(db, id), 201);
 });
 
-route('PUT', '/programs/:id', 'program.write', async ({ db, body, ids }) => {
-  const p = readProgram(body);
-  const row = await db.prepare('UPDATE programs SET name = ?, date = ? WHERE id = ? RETURNING id, name, date, ended_at, planned').bind(p.name, p.date, ids[0]).first();
-  return json(row || fail(404, 'That program no longer exists.'));
+// A new date is recorded as a change, unless it only corrects a mistake.
+route('PUT', '/programs/:id', 'program.write', async ({ db, user, body, ids }) => {
+  const [name, dates, before] = [programName(body), readDates(body), await findProgram(db, ids[0])];
+  await db.batch([
+    db.prepare('UPDATE programs SET name = ?, date = ?, alt_date = ?, plan_note = ? WHERE id = ?').bind(name, ...dates, 'plan_note' in body ? text(body.plan_note, 500) : before.plan_note, ids[0]),
+    ...(body.correction ? [] : moveOf(db, user, before, dates, body.reason)),
+  ]);
+  return json(await findProgram(db, ids[0]));
+});
+
+// Takes back a change of date that was recorded by mistake. The date itself stays as it is now.
+route('DELETE', '/programs/:id/moves/:move', 'program.write', async ({ db, ids }) => {
+  await db.prepare('DELETE FROM program_moves WHERE program_id = ? AND id = ?').bind(...ids).run();
+  return json(await findProgram(db, ids[0]));
 });
 
 route('DELETE', '/programs/:id', 'programs.write', async ({ db, ids }) => {
@@ -416,10 +447,18 @@ route('PUT', '/term', 'programs.write', async ({ db, body }) => {
 const MAX_PHOTOS = 60;
 
 // Callers only see a program while it is running. Moving between stages deletes nothing, and can be undone.
-route('PUT', '/programs/:id/stage', 'program.write', async ({ db, body, ids }) => {
-  const stage = oneOf(body.stage, ['planned', 'running', 'ended'], 'Stage') || fail(400, 'Nothing to change.');
-  await db.prepare('UPDATE programs SET planned = ?2, ended_at = CASE WHEN ?3 = 1 THEN COALESCE(ended_at, ?4) END WHERE id = ?1')
-    .bind(ids[0], stage === 'planned' ? 1 : 0, stage === 'ended' ? 1 : 0, stamp(Date.now())).run();
+// "dropped" is a plan that did not happen. Ending can say which day it was held.
+route('PUT', '/programs/:id/stage', 'program.write', async ({ db, user, body, ids }) => {
+  const stage = oneOf(body.stage, ['planned', 'running', 'ended', 'dropped'], 'Stage') || fail(400, 'Nothing to change.');
+  const held = stage === 'ended' ? readDate(body.date) : null, before = await findProgram(db, ids[0]), dropped = stage === 'dropped';
+  if (held && held.length < 10) fail(400, 'Choose the day it was held.');
+  if (held > today()) fail(400, 'That day has not come yet.');
+  await db.batch([
+    db.prepare(`UPDATE programs SET planned = ?2, ended_at = CASE WHEN ?3 = 1 THEN COALESCE(ended_at, ?4) END, dropped_at = CASE WHEN ?5 = 1 THEN COALESCE(dropped_at, ?4) END,
+      drop_reason = ?6, date = COALESCE(?7, date), alt_date = CASE WHEN ?7 IS NULL THEN alt_date END WHERE id = ?1`)
+      .bind(ids[0], stage === 'planned' || dropped ? 1 : 0, stage === 'ended' ? 1 : 0, stamp(Date.now()), dropped ? 1 : 0, dropped ? text(body.reason, 500) : null, held),
+    ...(held ? moveOf(db, user, before, [held, null], body.reason) : []),
+  ]);
   return json(await findProgram(db, ids[0]));
 });
 

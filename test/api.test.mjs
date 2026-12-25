@@ -375,6 +375,37 @@ try {
     for (const m of ['GET', 'PUT']) assert.equal((await caller(m, '/term', m === 'PUT' ? term : undefined)).status, 403);
     assert.deepEqual((await admin('PUT', '/term', { start: '', end: '' })).data, { start: null, end: null });
   });
+  await check('schedule: done, date changed or not done; settling on a planned date is not a change', async () => {
+    const make = async (b) => (await admin('POST', '/programs', { name: 'Step', planned: true, ...b })).data, put = async (id, b) => (await admin('PUT', `/programs/${id}`, { name: 'Step', ...b })).data;
+    const stage = (id, b) => admin('PUT', `/programs/${id}/stage`, b), moves = (g) => g.moves.map((m) => [m.from_date, m.from_alt, m.to_date, m.to_alt, m.reason]);
+    const a = await make({ date: '2027-01-02', alt_date: '2027-01-01', plan_note: 'One session' });
+    assert.deepEqual([a.date, a.alt_date, a.plan_note, a.moves], ['2027-01-01', '2027-01-02', 'One session', []]);
+    assert.equal((await admin('POST', '/programs', { name: 'x', alt_date: '2027-01-02' })).status, 400);
+    const settled = await put(a.id, { date: '2027-01-02' });
+    assert.deepEqual([settled.date, settled.alt_date, settled.plan_note, settled.moves], ['2027-01-02', null, 'One session', []]);
+    const moved = await put(a.id, { date: '2027-01-09', reason: 'Hall was taken' });
+    assert.deepEqual(moves(moved), [['2027-01-02', null, '2027-01-09', null, 'Hall was taken']]); assert.ok(moved.moves[0].by_name);
+    assert.equal((await put(a.id, { date: '2027-01-10', correction: true })).moves.length, 1);
+    assert.deepEqual(moves(await put(a.id, { date: '' }))[1], ['2027-01-10', null, null, null, null]);
+    assert.equal((await put(a.id, { date: '2027-02' })).moves.length, 2); // it had no date, so this is not a change
+    assert.equal((await put(a.id, { date: '2027-02-06' })).moves.length, 2); // a day in the planned month
+    const listed = (await admin('GET', '/programs')).data.find((g) => g.id === a.id);
+    assert.equal(listed.moves.length, 2);
+    assert.equal((await admin('DELETE', `/programs/${a.id}/moves/${listed.moves[1].id}`)).data.moves.length, 1);
+
+    const no = (await stage(a.id, { stage: 'dropped', reason: 'Exams' })).data;
+    assert.ok(no.dropped_at); assert.deepEqual([no.drop_reason, no.planned, no.ended_at], ['Exams', 1, null]);
+    const back = (await stage(a.id, { stage: 'planned' })).data;
+    assert.deepEqual([back.dropped_at, back.drop_reason, back.planned], [null, null, 1]);
+
+    const b = await make({ date: '2026-12-01', alt_date: '2026-12-02' });
+    assert.equal((await stage(b.id, { stage: 'ended', date: '2999-01-01' })).status, 400); assert.equal((await stage(b.id, { stage: 'ended', date: '2026-12' })).status, 400);
+    const done = (await stage(b.id, { stage: 'ended', date: '2026-12-02' })).data;
+    assert.ok(done.ended_at); assert.deepEqual([done.date, done.alt_date, done.moves, done.planned], ['2026-12-02', null, [], 0]);
+    await stage(b.id, { stage: 'planned' });
+    assert.deepEqual(moves((await stage(b.id, { stage: 'ended', date: '2026-12-05' })).data), [['2026-12-02', null, '2026-12-05', null, null]]);
+    for (const g of [a, b]) await admin('DELETE', `/programs/${g.id}`);
+  });
   await check('report and photos: saved once, never overwritten unseen, admins only, removed with the program', async () => {
     const g = (await admin('POST', '/programs', { name: 'Reported', date: '' })).data.id, at = `/programs/${g}`;
     assert.deepEqual((({ report, photos, attended }) => ({ report, photos, attended }))((await admin('GET', at + '/report')).data), { report: null, photos: [], attended: 0 });
@@ -425,7 +456,7 @@ try {
       all: [['POST', '/programs', {}], ['PUT', '/term', { start: 'x' }], ['POST', '/responsibilities', {}], ['PUT', '/responsibilities/1', {}], ['DELETE', '/responsibilities/9999'], ['DELETE', '/programs/9999']],
       seen: [['GET', '/programs'], ['GET', '/term'], ['GET', '/responsibilities']],
       program: (id) => [['GET', `/programs/${id}`], ['GET', `/programs/${id}/team`], ['GET', `/programs/${id}/agenda`], ['GET', `/programs/${id}/report`],
-        ['PUT', `/programs/${id}`, {}], ['PUT', `/programs/${id}/stage`, {}], ['PUT', `/programs/${id}/entries`, {}], ['PUT', `/programs/${id}/report`, {}], ['POST', `/programs/${id}/photos`, {}],
+        ['PUT', `/programs/${id}`, {}], ['PUT', `/programs/${id}/stage`, {}], ['DELETE', `/programs/${id}/moves/9999`], ['PUT', `/programs/${id}/entries`, {}], ['PUT', `/programs/${id}/report`, {}], ['POST', `/programs/${id}/photos`, {}],
         ['PUT', `/programs/${id}/team`, {}], ['PUT', `/programs/${id}/needed`, {}], ['POST', `/programs/${id}/agenda`, {}], ['PUT', `/programs/${id}/agenda/order`, {}],
         ['POST', `/programs/${id}/log`, { person_ids: [93], kind: 'message' }], ['POST', `/programs/${id}/log`, { person_ids: [93], kind: 'attended' }]],
       items: [['GET', `/photos/${photo}/no`], ['PUT', `/agenda/${item}`, { title: 'Opening' }]],

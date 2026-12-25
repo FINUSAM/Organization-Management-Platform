@@ -9,6 +9,7 @@ It is built for phones first, with a larger layout on desktop, and runs on Cloud
 - **People** — one register of members with unit, type, tier, phone and notes. Search, filter, sort and export it.
 - **Logins and access** — members sign in with their phone number and a password. For each login, choose what they can see and change. See [Access](#access).
 - **Programs** — create a program and every member is added to it automatically. A program goes from planned, to running, to ended.
+- **Schedule** — list what you plan to do, with a date (or two possible dates) and a note for each. When the day has passed the app asks what happened: done, date changed or not done. The original date and the reason are kept.
 - **Calendar** — a year view of past, current and planned programs. Plan one ahead on a day, or just in a month. Set the start and end of the current term to see how far along it is.
 - **Follow-up** — record what happened with one tap: messaged, called but no answer, will tell later, coming, reconfirmed, not coming, attended. The app works out each person's status from this history.
 - **Call-backs** — when someone says "I'll tell you later", set a time. They show up under "Due now" when it arrives.
@@ -26,7 +27,7 @@ The app keeps working without an internet connection.
 
 - **Reading:** pages you have opened are saved on your device and shown again when there is no connection.
 - **Changing:** follow-up entries, caller assignments, responsibilities, the agenda and a person's details can be changed offline. They wait on the device and are sent, in order, when the connection is back.
-- **Needs a connection:** logging in, logins and passwords, adding or deleting people, creating, starting, ending or deleting programs, the term, submitting a report and adding photos. A report you are writing is kept on the device until it is submitted.
+- **Needs a connection:** logging in, logins and passwords, adding or deleting people, creating, starting, ending or deleting programs, changing the schedule or the term, submitting a report and adding photos. A report you are writing is kept on the device until it is submitted.
 
 When two people change the same thing, these rules decide the result:
 

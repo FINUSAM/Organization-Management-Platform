@@ -27,9 +27,20 @@ const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(
 // A date may be only a month (YYYY-MM), when the day of a planned program is not decided.
 const showDate = (d) => (!d ? 'No date yet' : new Date((d.length === 7 ? d + '-01' : d) + 'T00:00:00').toLocaleDateString('en-IN', { ...(d.length > 7 && { day: 'numeric' }), month: 'short', year: 'numeric' }));
 const isoDay = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-const STAGE = { planned: 'Planned', running: 'Running', ended: 'Ended' };
-const stageOf = (g) => (g.ended_at ? 'ended' : g.planned ? 'planned' : 'running');
-const isOver = (g) => !!g.date && g.date < isoDay(new Date()).slice(0, g.date.length);
+const STAGE = { planned: 'Planned', running: 'Running', ended: 'Ended', dropped: 'Not done' };
+const STAGE_ORDER = { running: 0, planned: 1, ended: 2, dropped: 3 };
+const stageOf = (g) => (g.ended_at ? 'ended' : g.dropped_at ? 'dropped' : g.planned ? 'planned' : 'running');
+// The last day it could be on has passed.
+const isOver = (g) => { const last = g.alt_date || g.date; return !!last && last < isoDay(new Date()).slice(0, last.length); };
+// "Fri 1 or Sat 2 Jan" for a plan that can be on either of two days.
+const showDates = (date, alt) => {
+  if (!date || (!alt && date.length === 7)) return showDate(date);
+  const part = (d, o) => new Date(d + 'T00:00:00').toLocaleDateString('en-IN', o), day = (d) => (d.length === 7 ? '' : `${part(d, { weekday: 'short' })} ${Number(d.slice(8))}`);
+  const month = (d) => `${new Date(d.slice(0, 7) + '-01T00:00:00').toLocaleDateString('en-IN', { month: 'short' })}${d.slice(0, 4) === String(new Date().getFullYear()) ? '' : ' ' + d.slice(0, 4)}`;
+  const full = (d) => `${day(d)} ${month(d)}`.trim();
+  return !alt ? full(date) : `${date.slice(0, 7) === alt.slice(0, 7) ? day(date) : full(date)} or ${full(alt)}`;
+};
+const dates = (g) => showDates(g.date, g.alt_date);
 const digits = (s) => String(s ?? '').replace(/\D/g, '');
 
 // Must match the desktop breakpoint in app.css.
@@ -75,7 +86,7 @@ const can = {
   phones: () => can.people() || can.programs('write') || !!me.program_ids?.length,
 };
 const mayOpen = (screen, id) => screen === 'calls' || (screen === 'logins' ? !!me.is_admin
-  : ['people', 'overview'].includes(screen) ? can.people() : ['programs', 'calendar'].includes(screen) ? can.somePrograms() : can.program(id));
+  : ['people', 'overview'].includes(screen) ? can.people() : ['programs', 'schedule', 'calendar'].includes(screen) ? can.somePrograms() : can.program(id));
 const homeScreen = () => (can.somePrograms() ? 'programs' : 'calls');
 // The same short form the server sends with every answer.
 const accessTag = (u) => (u.is_admin ? 'admin' : [u.people_access, u.programs_access, ...(u.program_ids || [])].join(' '));
@@ -537,7 +548,7 @@ function wireTools(f, defs, changed) {
   return relabel;
 }
 
-const screens = { programs: programsScreen, calendar: calendarScreen, program: programScreen, team: teamScreen, agenda: agendaScreen, report: reportScreen, calls: callsScreen, people: peopleScreen, logins: loginsScreen, overview: overviewScreen };
+const screens = { programs: programsScreen, schedule: scheduleScreen, calendar: calendarScreen, program: programScreen, team: teamScreen, agenda: agendaScreen, report: reportScreen, calls: callsScreen, people: peopleScreen, logins: loginsScreen, overview: overviewScreen };
 let visit = 0, shown = null, touched = false;
 for (const type of ['pointerdown', 'keydown', 'wheel', 'touchstart']) addEventListener(type, () => { touched = true; }, { capture: true, passive: true });
 const MISSING = Symbol('not saved on this device');
@@ -656,8 +667,7 @@ async function keepForOffline() {
     if (!can.somePrograms()) return;
     const programs = await api('GET', '/programs');
     await api('GET', '/term');
-    const first = { running: 0, planned: 1, ended: 2 };
-    for (const g of [...programs].sort((a, b) => first[stageOf(a)] - first[stageOf(b)]).slice(0, 8)) await Promise.all(['', '/team', '/agenda', '/report'].map((page) => api('GET', `/programs/${g.id}${page}`)));
+    for (const g of [...programs].sort((a, b) => STAGE_ORDER[stageOf(a)] - STAGE_ORDER[stageOf(b)]).slice(0, 8)) await Promise.all(['', '/team', '/agenda', '/report'].map((page) => api('GET', `/programs/${g.id}${page}`)));
   } catch { /* whatever loaded is kept */ }
 }
 if ('serviceWorker' in navigator) {
@@ -674,7 +684,7 @@ if ('serviceWorker' in navigator) {
 
 // ---------- programs ----------
 
-const programsSwitch = (on) => `<nav class="switch" aria-label="Programs">${[['programs', 'List'], ['calendar', 'Calendar']].map(([k, label]) => `<a href="#/${k}"${k === on ? ' aria-current="page"' : ''}>${label}</a>`).join('')}</nav>`;
+const programsSwitch = (on) => `<nav class="switch" aria-label="Programs">${[['programs', 'List'], ['schedule', 'Schedule'], ['calendar', 'Calendar']].map(([k, label]) => `<a href="#/${k}"${k === on ? ' aria-current="page"' : ''}>${label}</a>`).join('')}</nav>`;
 // Soonest first. Ones with only a month come after the dated ones of that month, ones without a date last.
 const dateKey = (g) => (g.date ? g.date.padEnd(10, '~') : '~');
 const byDate = (a, b) => dateKey(a).localeCompare(dateKey(b)) || a.id - b.id;
@@ -683,7 +693,7 @@ const programLine = (g) => {
   const stage = stageOf(g);
   const tag = stage === 'ended' ? (g.reported ? 'Report submitted' : '<b>Report needed</b>') : stage === 'running' && isOver(g) ? '<b>Not ended yet</b>' : STAGE[stage];
   return `<a class="over" href="#/${stage === 'ended' ? 'report' : 'program'}/${g.id}"><i class="mark ${stage}"></i><span class="grow"><span class="name">${esc(g.name)}</span>
-    <small>${[showDate(g.date), stage === 'ended' && `${g.counts.attended || 0} attended`, g.photos && `${g.photos} photo${g.photos === 1 ? '' : 's'}`].filter(Boolean).join(' · ')}</small></span>
+    <small>${[dates(g), g.moves.length && 'date changed', stage === 'ended' && `${g.counts.attended || 0} attended`, g.photos && `${g.photos} photo${g.photos === 1 ? '' : 's'}`].filter(Boolean).join(' · ')}</small></span>
     <span class="tag">${tag}</span>${icon('next')}</a>`;
 };
 
@@ -702,12 +712,122 @@ async function programsScreen(_, current) {
   // A program that is over needs less room: how it went, and what is still missing from its record.
   const over = programs.filter((g) => g.ended_at).map((g) => programLine(g)).join('');
   const ahead = programs.filter((g) => stageOf(g) === 'planned').sort(byDate).map((g) => programLine(g)).join('');
+  const dropped = programs.filter((g) => stageOf(g) === 'dropped').sort(byDate).map((g) => programLine(g)).join('');
   frame('programs', `<div class="head"><h1>Programs</h1>${can.programs('write') ? '<button class="btn primary" id="new">New program</button>' : ''}</div>${programsSwitch('programs')}
     ${items ? `<div class="programs">${items}</div>` : `<p class="empty">${over || ahead ? 'No program is running now.' : 'No programs yet.'}${can.programs('write') ? ' Create one and everyone in the register is ready to be called.' : ''}</p>`}
     ${ahead ? `<section class="group"><h2>Planned</h2><div>${ahead}</div></section>` : ''}
-    ${over ? `<section class="group"><h2>Ended</h2><div>${over}</div></section>` : ''}`);
+    ${over ? `<section class="group"><h2>Ended</h2><div>${over}</div></section>` : ''}
+    ${dropped ? `<section class="group"><h2>Not done</h2><div>${dropped}</div></section>` : ''}`);
   drawBars(app);
   if ($('#new')) $('#new').onclick = async () => { const p = await programForm(); if (p) visitHash(`#/program/${p.id}`); };
+}
+
+// ---------- the schedule: what was planned, and what became of it ----------
+
+const SHOWN = { all: 'All', ahead: 'To come', done: 'Done', moved: 'Date changed', dropped: 'Not done' };
+const isShown = { all: () => true, ahead: (g) => ['planned', 'running'].includes(stageOf(g)), done: (g) => stageOf(g) === 'ended', moved: (g) => g.moves.length > 0, dropped: (g) => stageOf(g) === 'dropped' };
+// The date it was first planned for.
+const firstDates = (g) => g.moves.length && showDates(g.moves[0].from_date, g.moves[0].from_alt);
+const outcome = (g) => ({ ended: 'Done', dropped: 'Not done', running: isOver(g) ? 'Not ended yet' : 'Running', planned: isOver(g) ? 'Did it happen?' : 'Planned' })[stageOf(g)];
+
+const savePlan = (g, b) => api('PUT', `/programs/${g.id}`, { name: g.name, date: g.date, alt_date: g.alt_date, plan_note: g.plan_note, ...b });
+const dateFields = (g) => `<label class="field">Date<input name="date" type="date" value="${g.date?.length === 7 ? g.date + '-01' : esc(g.date)}"></label><label class="field">Or (if not settled)<input name="alt_date" type="date" value="${g.alt_date?.length === 10 ? esc(g.alt_date) : ''}"></label>
+    <label class="check wide"><input type="checkbox" name="loose"${g.date?.length === 7 ? ' checked' : ''}>Only the month is decided</label>`;
+const readDateFields = (f) => ({ date: f.loose ? f.date.slice(0, 7) : f.date, alt_date: f.loose ? '' : f.alt_date });
+const REASON = '<label class="field wide">Reason (optional)<input name="reason" maxlength="500"></label>';
+
+// Each resolves to the program as it now is, or nothing if they changed their mind.
+const doneDialog = (g) => {
+  const today = isoDay(new Date()), day = [g.date, g.alt_date].filter((d) => d?.length === 10 && d <= today).pop() || today;
+  return dialog(`${dialogHead('Done', g.name)}<form class="grid2"><label class="field wide">Which day was it held?<input name="date" type="date" value="${day}" max="${today}" required></label>
+    <p class="error wide" role="alert"></p><div class="actions wide"><button class="btn primary">Mark as done</button></div></form>`, (d, close) => {
+    onSubmit($('form', d), async (f) => close(await api('PUT', `/programs/${g.id}/stage`, { stage: 'ended', date: f.date })));
+  });
+};
+const moveDialog = (g) => dialog(`${dialogHead('Change date', `${g.name}, planned for ${dates(g)}`)}<form class="grid2">${dateFields(g)}${REASON}
+    <p class="muted small wide">Leave the date empty if it is postponed with no new date yet.</p>
+    <p class="error wide" role="alert"></p><div class="actions wide"><button class="btn primary">Change date</button></div></form>`, (d, close) => {
+  onSubmit($('form', d), async (f) => close(await savePlan(g, { ...readDateFields(f), reason: f.reason })));
+});
+const dropDialog = (g) => dialog(`${dialogHead('Not done', g.name)}<form class="grid2">${REASON}
+    <p class="muted small wide">It stays in the schedule as not done. You can put it back later.</p>
+    <p class="error wide" role="alert"></p><div class="actions wide"><button class="btn primary">Mark as not done</button></div></form>`, (d, close) => {
+  onSubmit($('form', d), async (f) => close(await api('PUT', `/programs/${g.id}/stage`, { stage: 'dropped', reason: f.reason })));
+});
+const setOutcome = async (g, what) => {
+  const now = await { done: doneDialog, move: moveDialog, drop: dropDialog }[what](g);
+  if (now) toast({ done: 'Marked as done', move: now.moves.length > g.moves.length ? 'Date changed' : 'Date saved', drop: 'Marked as not done' }[what]);
+  return now;
+};
+const OUTCOMES = '<button class="btn" data-set="done">Done</button><button class="btn" data-set="move">Change date</button><button class="btn" data-set="drop">Not done</button>';
+
+// Everything about one item of the schedule. Resolves to the program as it now is.
+async function planSheet(g) {
+  for (let now = g; ;) {
+    const stage = stageOf(now), edits = can.program(now.id, 'write'), open = stage === 'planned' || stage === 'running';
+    const todo = await dialog(`${dialogHead(now.name, `${dates(now)} · ${outcome(now)}`)}
+      ${now.plan_note ? `<p class="prose">${esc(now.plan_note)}</p>` : ''}${stage === 'dropped' && now.drop_reason ? `<p><span class="muted">Why:</span> ${esc(now.drop_reason)}</p>` : ''}
+      ${edits && open ? `<div class="outcomes">${OUTCOMES}</div>` : ''}
+      ${now.moves.length ? `<div class="moves"><h3>Date changes</h3>${now.moves.map((m) => `<div><span class="grow"><span><b>${esc(showDates(m.from_date, m.from_alt))}</b> to <b>${esc(showDates(m.to_date, m.to_alt))}</b></span><small>${[m.reason, m.by_name, showDate(isoDay(new Date(m.at)))].filter(Boolean).map(esc).join(' · ')}</small></span>${edits ? `<button class="btn square" data-unmove="${m.id}" aria-label="Remove this change from the record">${icon('close')}</button>` : ''}</div>`).join('')}</div>` : ''}
+      <div class="menu">${edits && open && now.alt_date ? [now.date, now.alt_date].map((d) => `<button data-settle="${d}"><span class="grow">Settle on ${showDates(d)}</span>${icon('check')}</button>`).join('') : ''}
+        ${edits && stage === 'dropped' ? `<button data-to="planned"><span class="grow">Put back in the plan</span>${icon('next')}</button>` : ''}${edits && stage === 'ended' ? `<button data-to="planned"><span class="grow">Not done after all</span>${icon('next')}</button>` : ''}
+        ${edits ? `<button data-edit><span class="grow">Edit</span>${icon('next')}</button>` : ''}<button data-open><span class="grow">Open program</span><span class="muted">${stage === 'ended' ? 'Report' : 'Calls, tasks, agenda'}</span>${icon('next')}</button></div>`, (d, close) => {
+      $$('[data-set], [data-unmove], [data-settle], [data-to], [data-edit], [data-open]', d).forEach((b) => { b.onclick = () => close({ ...b.dataset }); });
+    });
+    if (!todo) return now;
+    if ('open' in todo) { visitHash(`#/${stage === 'ended' ? 'report' : 'program'}/${now.id}`); return now; }
+    try {
+      if (todo.set) return await setOutcome(now, todo.set) || now;
+      if (todo.settle) { now = await savePlan(now, { date: todo.settle, alt_date: '' }); toast(`Settled on ${dates(now)}`); return now; }
+      if (todo.to) return await setStage(now, todo.to) || now;
+      if ('edit' in todo) { const r = await programForm(now); return r || now; }
+      if (todo.unmove) now = await api('DELETE', `/programs/${now.id}/moves/${todo.unmove}`);
+    } catch (e) { toast(e.message); return now; }
+  }
+}
+
+async function scheduleScreen(_, current) {
+  const [programs, term] = await Promise.all([api('GET', '/programs'), api('GET', '/term')]);
+  if (!current()) return;
+  const plans = can.programs('write'), today = isoDay(new Date());
+  let { show = 'all', every = false } = recall('schedule') || {};
+  frame('programs', `<div class="head"><h1>Programs</h1>${plans ? '<button class="btn primary" id="new">Plan program</button>' : ''}</div>${programsSwitch('schedule')}
+    <div class="chips" id="shown" role="group" aria-label="Show"></div><div id="ask"></div><div id="plan"></div>
+    ${term.start ? '<button class="link" id="span"></button>' : ''}`);
+
+  const inTerm = (g) => !g.date || (g.date >= term.start.slice(0, g.date.length) && g.date <= term.end.slice(0, g.date.length)) || stageOf(g) === 'running';
+  const draw = () => {
+    remember('schedule', { show, every });
+    const list = programs.filter((g) => !term.start || every || inTerm(g)).sort(byDate), ask = list.filter((g) => ['planned', 'running'].includes(stageOf(g)) && isOver(g) && can.program(g.id, 'write'));
+    const seen = list.filter((g) => isShown[show](g) && (show !== 'all' || !ask.includes(g)));
+    $('#shown').innerHTML = Object.entries(SHOWN).map(([k, label]) => `<button class="chip" data-show="${k}" aria-pressed="${k === show}">${label} <b>${list.filter(isShown[k]).length}</b></button>`).join('');
+    // Ones whose day has passed are asked about first, with the answers right there.
+    $('#ask').innerHTML = !ask.length || show !== 'all' ? '' : `<section class="ask"><h2>Did ${ask.length === 1 ? 'this' : 'these'} happen?</h2>${ask.map((g) => `<div data-id="${g.id}"><p><b>${esc(g.name)}</b><small>${dates(g)}</small></p><div class="outcomes">${OUTCOMES}</div></div>`).join('')}</section>`;
+    $('#plan').innerHTML = seen.length || (ask.length && show === 'all') ? `<ol class="plan">${seen.map((g) => {
+      const stage = stageOf(g), soon = g.date?.length === 10 && stage === 'planned' && Math.round((Date.parse(g.date) - Date.parse(today)) / 864e5);
+      return `<li><button data-id="${g.id}" class="${stage}"><span class="slot">${dates(g)}${g.moves.length ? `<small>was ${firstDates(g)}</small>` : soon === 0 ? '<small>Today</small>' : soon === 1 ? '<small>Tomorrow</small>' : soon > 1 && soon < 15 ? `<small>in ${soon} days</small>` : ''}</span>
+        <span class="what"><span class="name">${esc(g.name)}</span>${stage === 'dropped' && g.drop_reason ? `<small>${esc(g.drop_reason)}</small>` : g.plan_note ? `<small>${esc(g.plan_note)}</small>` : ''}</span>
+        <span class="state ${stage}${isOver(g) && stage !== 'ended' && stage !== 'dropped' ? ' ask' : ''}">${stage === 'ended' ? icon('check') : stage === 'dropped' ? icon('close') : ''}${outcome(g)}${g.moves.length ? '<small>Date changed</small>' : ''}</span></button></li>`;
+    }).join('')}</ol>` : `<p class="empty">${show === 'all' ? `Nothing planned yet.${plans ? ' Add what you want to get done, with a date for each.' : ''}` : `Nothing under "${SHOWN[show]}".`}</p>`;
+    if (term.start) $('#span').textContent = every ? 'Show only this term' : `This term only (${showDate(term.start)} to ${showDate(term.end)}). Show everything`;
+  };
+  const put = (now) => {
+    const i = programs.findIndex((g) => g.id === now.id);
+    if (now.deleted) programs.splice(programs.findIndex((g) => g.id === now.was), 1);
+    else if (i >= 0) programs[i] = { ...programs[i], ...now };
+    else programs.push({ counts: {}, photos: 0, reported: 0, ...now });
+    if (current()) draw();
+  };
+  $('#shown').onclick = (e) => { const b = e.target.closest('[data-show]'); if (b) { show = b.dataset.show; draw(); } };
+  if ($('#span')) $('#span').onclick = () => { every = !every; draw(); };
+  $('#ask').onclick = async (e) => { const b = e.target.closest('[data-set]'); if (!b) return; const now = await setOutcome(programs.find((g) => g.id === Number(b.closest('[data-id]').dataset.id)), b.dataset.set); if (now) put(now); };
+  $('#plan').onclick = async (e) => {
+    const b = e.target.closest('[data-id]'); if (!b) return;
+    const g = programs.find((x) => x.id === Number(b.dataset.id)), now = await planSheet(g);
+    if (now !== g) put({ ...now, was: g.id });
+  };
+  if (plans) $('#new').onclick = async () => { const last = await programForm(null, { planned: true, added: put }); if (last && last.id) put(last); };
+  draw();
 }
 
 // ---------- the year ----------
@@ -719,7 +839,7 @@ function monthDays(key, cell) {
   const first = new Date(key + '-01T00:00:00'), n = new Date(first.getFullYear(), first.getMonth() + 1, 0).getDate();
   return '<i></i>'.repeat(first.getDay()) + Array.from({ length: n }, (_, i) => cell(`${key}-${String(i + 1).padStart(2, '0')}`, i + 1)).join('');
 }
-const dayClass = (day, on, term) => [on.length && `on ${['running', 'planned', 'ended'].find((s) => on.some((g) => stageOf(g) === s))}`, day === isoDay(new Date()) && 'today', term.start && (day < term.start || day > term.end) && 'out'].filter(Boolean).join(' ');
+const dayClass = (day, on, term) => [on.length && `on ${['running', 'planned', 'ended', 'dropped'].find((s) => on.some((g) => stageOf(g) === s))}`, day === isoDay(new Date()) && 'today', term.start && (day < term.start || day > term.end) && 'out'].filter(Boolean).join(' ');
 
 function termDialog(term) {
   return dialog(`${dialogHead('Current term', 'The calendar shows how far along it is and which days are outside it.')}<form class="grid2">
@@ -734,12 +854,14 @@ async function calendarScreen(_, current) {
   const [programs, saved] = await Promise.all([api('GET', '/programs'), api('GET', '/term')]);
   if (!current()) return;
   const plans = can.programs('write'), thisYear = new Date().getFullYear(), at = (key) => programs.filter((g) => g.date?.startsWith(key)).sort(byDate);
+  // A plan that can be on either of two days is marked on both.
+  const within = (key) => programs.filter((g) => g.date?.startsWith(key) || g.alt_date?.startsWith(key)).sort(byDate), isOn = (day) => (g) => g.date === day || g.alt_date === day;
   let term = saved, year = recall('calendar')?.year || thisYear;
   frame('programs', `<div class="head"><h1>Programs</h1>${plans ? '<button class="btn primary" id="new">Plan program</button>' : ''}</div>${programsSwitch('calendar')}
     <div class="yearbar"><button class="btn square" data-by="-1" aria-label="Year before">${icon('back')}</button><h2 id="year" aria-live="polite"></h2><button class="btn square" data-by="1" aria-label="Year after">${icon('next')}</button></div>
     <button class="term" id="term"${plans ? '' : ` disabled${term.start ? '' : ' hidden'}`}></button>
     <div class="planner"><div><div class="year" id="months"></div>
-      <p class="key small muted"><span><i class="mark planned"></i>Planned</span><span><i class="mark running"></i>Running</span><span><i class="mark ended"></i>Ended</span></p></div>
+      <p class="key small muted"><span><i class="mark planned"></i>Planned</span><span><i class="mark running"></i>Running</span><span><i class="mark ended"></i>Ended</span><span><i class="mark dropped"></i>Not done</span></p></div>
       <div id="schedule"></div></div>`);
 
   const drawTerm = () => {
@@ -747,7 +869,7 @@ async function calendarScreen(_, current) {
     if (!term.start) { $('#term').innerHTML = `<span class="grow"><b>Set the current term</b><small>Its start and end date</small></span>${icon('next')}`; return; }
     const mine = programs.filter((g) => g.date && g.date >= term.start.slice(0, g.date.length) && g.date <= term.end.slice(0, g.date.length)), n = (s) => mine.filter((g) => stageOf(g) === s).length;
     const left = days(today, term.end), when = today < term.start ? `Starts in ${days(today, term.start)} days` : left < 0 ? 'This term is over' : left ? `${left} days left` : 'Last day';
-    $('#term').innerHTML = `<span class="grow"><b>Term: ${showDate(term.start)} to ${showDate(term.end)}</b><small>${[when, `${n('ended')} done`, n('running') && `${n('running')} running`, `${n('planned')} planned`].filter(Boolean).join(' · ')}</small>
+    $('#term').innerHTML = `<span class="grow"><b>Term: ${showDate(term.start)} to ${showDate(term.end)}</b><small>${[when, `${n('ended')} done`, n('running') && `${n('running')} running`, `${n('planned')} planned`, n('dropped') && `${n('dropped')} not done`].filter(Boolean).join(' · ')}</small>
       <progress max="${days(term.start, term.end)}" value="${Math.min(Math.max(days(term.start, today), 0), days(term.start, term.end))}" aria-label="How far along the term is"></progress></span>${plans ? icon('next') : ''}`;
   };
   const draw = () => {
@@ -755,9 +877,9 @@ async function calendarScreen(_, current) {
     $('#year').textContent = year;
     const months = Array.from({ length: 12 }, (_, i) => `${year}-${String(i + 1).padStart(2, '0')}`), now = isoDay(new Date()).slice(0, 7);
     $('#months').innerHTML = months.map((key) => {
-      const mine = at(key);
-      return `<button data-month="${key}" aria-label="${monthName(key)} ${year}, ${mine.length} program${mine.length === 1 ? '' : 's'}"${key === now ? ' class="now"' : ''}><b>${monthName(key, 'short')}${mine.filter((g) => g.date.length === 7).map((g) => `<i class="mark ${stageOf(g)}"></i>`).join('')}</b>
-        <span class="days">${monthDays(key, (day, n) => `<i class="${dayClass(day, mine.filter((g) => g.date === day), term)}">${n}</i>`)}</span></button>`;
+      const mine = within(key);
+      return `<button data-month="${key}" aria-label="${monthName(key)} ${year}, ${mine.length} program${mine.length === 1 ? '' : 's'}"${key === now ? ' class="now"' : ''}><b>${monthName(key, 'short')}${mine.filter((g) => g.date === key).map((g) => `<i class="mark ${stageOf(g)}"></i>`).join('')}</b>
+        <span class="days">${monthDays(key, (day, n) => `<i class="${dayClass(day, mine.filter(isOn(day)), term)}">${n}</i>`)}</span></button>`;
     }).join('');
     const undated = programs.filter((g) => !g.date && !g.ended_at), full = months.filter((key) => at(key).length);
     $('#schedule').innerHTML = full.map((key) => `<section><h3>${monthName(key)}</h3><div>${at(key).map(programLine).join('')}</div></section>`).join('')
@@ -776,10 +898,10 @@ async function calendarScreen(_, current) {
   const openMonth = async (key) => {
     const day = await dialog('', (d, close) => {
       const show = () => {
-        const mine = at(key);
+        const mine = within(key);
         $('.sheet', d).innerHTML = `${dialogHead(`${monthName(key)} ${key.slice(0, 4)}`, plans ? 'Tap a day to plan a program on it.' : '')}
           <div class="month"><div class="week muted small">${['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'].map((w) => `<span>${w}</span>`).join('')}</div><div class="days">${monthDays(key, (day, n) => {
-            const on = mine.filter((g) => g.date === day);
+            const on = mine.filter(isOn(day));
             return `<button data-day="${day}" class="${dayClass(day, on, term)}" aria-label="${showDate(day)}${on.length ? ': ' + esc(on.map((g) => g.name).join(', ')) : plans ? ', plan a program' : ''}">${n}</button>`;
           })}</div></div>
           ${mine.length ? `<div>${mine.map(programLine).join('')}</div>` : ''}
@@ -789,7 +911,7 @@ async function calendarScreen(_, current) {
         const by = e.target.closest('[data-by]'), b = e.target.closest('[data-day]');
         if (by) { key = shiftMonth(key, Number(by.dataset.by)); return show(); }
         if (!b) return;
-        const on = at(key).filter((g) => g.date === b.dataset.day && g.date.length > 7);
+        const on = b.dataset.day.length > 7 ? programs.filter(isOn(b.dataset.day)) : [];
         on.length === 1 ? visitHash(`#/${stageOf(on[0]) === 'ended' ? 'report' : 'program'}/${on[0].id}`) : on.length || !plans ? null : close(b.dataset.day);
       });
       show();
@@ -806,17 +928,27 @@ async function calendarScreen(_, current) {
 }
 
 function programForm(p, start = {}) {
-  const date = p ? p.date : start.date;
-  return dialog(`${dialogHead(p ? 'Edit program' : 'New program')}<form class="grid2">
+  const g = p || { date: start.date }, change = p?.date ? `<label class="check wide" data-fix hidden><input type="checkbox" name="correction"><span>The old date was a mistake<small>Then this is not recorded as a change of date.</small></span></label>` : '';
+  return dialog(`${dialogHead(p ? 'Edit program' : start.planned ? 'Plan program' : 'New program')}<form class="grid2">
     <label class="field wide">Name<input name="name" value="${esc(p?.name)}" required maxlength="200"></label>
-    <label class="field wide">Date<input name="date" type="date" value="${date?.length === 7 ? date + '-01' : esc(date)}"></label>
-    <label class="check wide"><input type="checkbox" name="loose"${date?.length === 7 ? ' checked' : ''}>Only the month is decided</label>
+    ${dateFields(g)}${change}
+    <label class="field wide">Note (optional)<input name="plan_note" value="${esc(p?.plan_note)}" maxlength="500"></label>
     ${p ? '' : `<label class="check wide"><input type="checkbox" name="planned"${start.planned ? ' checked' : ''}><span>Plan it for later<small>Callers don't see it until you start it.</small></span></label>`}
     <p class="error wide" role="alert"></p>
-    <div class="actions wide">${p && can.programs('write') ? '<button class="btn danger" type="button" data-delete>Delete program</button>' : ''}<button class="btn primary">Save</button></div></form>`,
+    <div class="actions wide">${p && can.programs('write') ? '<button class="btn danger" type="button" data-delete>Delete program</button>' : ''}${start.added ? '<button class="btn" name="next" value="1">Save and add another</button>' : ''}<button class="btn primary">Save</button></div></form>`,
   (d, close) => {
-    onSubmit($('form', d), async (f) => close(await api(p ? 'PUT' : 'POST', p ? `/programs/${p.id}` : '/programs',
-      { name: f.name, date: f.loose ? f.date.slice(0, 7) : f.date, planned: !!f.planned })));
+    const form = $('form', d);
+    let another = false;
+    $$('.actions button', form).forEach((b) => { b.addEventListener('click', () => { another = b.name === 'next'; }); });
+    if (change) form.addEventListener('input', () => { const now = readDateFields(Object.fromEntries(new FormData(form))); $('[data-fix]', d).hidden = now.date === p.date && (now.alt_date || null) === p.alt_date; });
+    form.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.matches('input')) another = false; });
+    onSubmit(form, async (f) => {
+      const saved = await api(p ? 'PUT' : 'POST', p ? `/programs/${p.id}` : '/programs', { name: f.name, ...readDateFields(f), plan_note: f.plan_note, ...(p ? { correction: !!f.correction } : { planned: !!f.planned }) });
+      if (!another) return close(saved);
+      start.added(saved);
+      toast(`${saved.name} added`);
+      form.reset(); $('[name=name]', form).focus();
+    });
     if ($('[data-delete]', d)) $('[data-delete]', d).onclick = async () => {
       if (!(await confirmDialog(`Delete ${p.name}?`, 'Its callers, its report and photos, and everything else recorded for it will be deleted. This cannot be undone.', 'Delete program'))) return;
       try { await api('DELETE', `/programs/${p.id}`); close({ deleted: true }); } catch (e) { toast(e.message); }
@@ -1017,7 +1149,7 @@ function followSheet(ctx, queue, first, reached, instant) {
   });
 }
 
-const programWhen = (g) => `${showDate(g.date)}${stageOf(g) === 'running' ? '' : ` · ${STAGE[stageOf(g)]}`}`;
+const programWhen = (g) => `${dates(g)}${stageOf(g) === 'running' ? '' : ` · ${STAGE[stageOf(g)]}`}`;
 // The top of each of a program's pages: its name and date, the page's own button, and the switch between pages.
 const programHead = (program, page, action = '') => `<div><a class="back" href="#/programs">${icon('back')}Programs</a><div class="head"><div><h1>${esc(program.name)}</h1><p class="muted" id="when">${programWhen(program)}</p></div>
       ${action}</div></div>
@@ -1178,7 +1310,7 @@ async function programScreen(id, current) {
   };
   if ($('#status')) $('#status').onclick = (e) => { const b = e.target.closest('[data-stage]'); if (b) moveTo(b.dataset.stage); };
   $('#more').onclick = async () => {
-    const todo = await dialog(`${dialogHead(program.name)}<div class="menu">${edits ? `<button data-do="edit"><span class="grow">Edit name or date</span>${icon('next')}</button>` : ''}${Object.entries(!edits ? {} : { planned: { running: 'Start program' }, running: { ended: 'End program', planned: 'Move back to planned' }, ended: { running: 'Open again' } }[stageOf(program)]).map(([to, label]) => `<button data-do="${to}"><span class="grow">${label}</span>${icon('next')}</button>`).join('')}<button data-do="export"><span class="grow">Download Excel</span><span class="muted">${plural(visible().length)}</span></button></div>`,
+    const todo = await dialog(`${dialogHead(program.name)}<div class="menu">${edits ? `<button data-do="edit"><span class="grow">Edit name or date</span>${icon('next')}</button>` : ''}${Object.entries(!edits ? {} : { planned: { running: 'Start program' }, running: { ended: 'End program', planned: 'Move back to planned' }, dropped: { planned: 'Put back in the plan' }, ended: { running: 'Open again' } }[stageOf(program)]).map(([to, label]) => `<button data-do="${to}"><span class="grow">${label}</span>${icon('next')}</button>`).join('')}<button data-do="export"><span class="grow">Download Excel</span><span class="muted">${plural(visible().length)}</span></button></div>`,
       (d, close) => { $$('[data-do]', d).forEach((b) => { b.onclick = () => close(b.dataset.do); }); });
     if (todo === 'export') exportExcel();
     if (todo in STAGE) moveTo(todo);
@@ -1289,6 +1421,7 @@ function stageNotice(g, came = '') {
   const [title, text, to, label] = {
     planned: ['Planned', 'Callers don\'t see it yet. Prepare the callers, responsibilities and agenda, then start it.', 'running', 'Start program'],
     running: [isOver(g) ? 'The date has passed' : 'Running', `${!edits ? '' : isOver(g) ? 'End it when it is over, then submit the report.' : 'Callers can see it.'} ${came}`, 'ended', 'End program'],
+    dropped: ['Not done', `${g.drop_reason ? esc(g.drop_reason) + '. ' : ''}Put it back in the plan if it will happen after all.`, 'planned', 'Put back'],
     ended: [g.ended_at && `Ended ${showDate(isoDay(new Date(g.ended_at)))}, ${clock(new Date(g.ended_at))}`, came, 'running', 'Open again'],
   }[stageOf(g)];
   return `<div><h2>${title}</h2><p class="muted">${edits ? text : came}</p></div>${!edits ? '' : `<button class="btn${to === 'running' && g.ended_at ? '' : ' primary'}" data-stage="${to}">${label}</button>`}`;
@@ -1298,7 +1431,7 @@ async function setStage(program, stage, attended) {
   if (stage === 'ended' && !(await confirmDialog(`End ${program.name}?`, `It leaves the callers' lists and moves to Ended. Nothing is deleted, and you can open it again.${attended ? '' : ' Nobody is marked as attended yet; you can still do that afterwards.'}`, 'End program'))) return;
   try {
     const now = await api('PUT', `/programs/${program.id}/stage`, { stage });
-    toast({ planned: 'Moved back to planned', running: program.ended_at ? 'Program is open again' : 'Program started. Callers can see it now.', ended: 'Program ended' }[stage]);
+    toast({ planned: program.dropped_at ? 'Back in the plan' : 'Moved back to planned', running: program.ended_at ? 'Program is open again' : 'Program started. Callers can see it now.', ended: 'Program ended' }[stage]);
     return now;
   } catch (e) { toast(e.message); }
 }
@@ -1759,8 +1892,7 @@ function wireLogin(d, p, done) {
   });
   draw();
   api('GET', '/programs').then((programs) => {
-    const first = { running: 0, planned: 1, ended: 2 };
-    $('[data-picks]', form).innerHTML = [...programs].sort((a, b) => first[stageOf(a)] - first[stageOf(b)]).map((g) => `<label class="check"><input type="checkbox" data-program="${g.id}"${picked.has(g.id) ? ' checked' : ''}><span>${esc(g.name)}<small>${programWhen(g)}</small></span></label>`).join('') || '<p class="muted small">No programs yet.</p>';
+    $('[data-picks]', form).innerHTML = [...programs].sort((a, b) => STAGE_ORDER[stageOf(a)] - STAGE_ORDER[stageOf(b)]).map((g) => `<label class="check"><input type="checkbox" data-program="${g.id}"${picked.has(g.id) ? ' checked' : ''}><span>${esc(g.name)}<small>${programWhen(g)}</small></span></label>`).join('') || '<p class="muted small">No programs yet.</p>';
     listed = true;
   }).catch((e) => { $('[data-picks]', form).innerHTML = `<p class="error">${esc(e.message)}</p>`; });
   onSubmit(form, async () => {
