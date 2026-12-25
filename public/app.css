@@ -560,3 +560,17 @@ section.ask > div { display: grid; gap: .6rem; } section.ask p { display: flex; 
 p.areabar { gap: .35rem; }
 .places { width: auto; max-width: 100%; justify-self: start; min-height: 2.75rem; padding-block: .3rem; }
 .nav strong { overflow-wrap: anywhere; }
+
+/* links to posts, shown as the post itself */
+.ways { display: grid; gap: .5rem; } .ways .btn { white-space: normal; }
+.posters .live { grid-column: 1 / -1; max-width: 25rem; }
+.posters .live button { border: 0; background: none; padding: 0; text-align: left; display: grid; }
+.posters .plain { grid-column: 1 / -1; grid-template-columns: auto minmax(0, 1fr); column-gap: .8rem; align-items: center; min-height: 4rem; padding: .6rem .9rem; border-radius: .75rem; background: var(--soft); } .posters .plain .icon { grid-row: 1 / span 2; }
+.post { display: block; width: 100%; max-width: 25rem; margin-inline: auto; border: 0; border-radius: .6rem; background: var(--soft); }
+iframe.post { color-scheme: light; height: 34rem; }
+iframe.post.wide { height: auto; aspect-ratio: 16 / 9; max-width: none; } iframe.post.tall { height: auto; aspect-ratio: 9 / 16; max-width: 20rem; } iframe.post.square { height: auto; aspect-ratio: 1; }
+img.post { max-height: 60vh; object-fit: contain; }
+.found { min-height: 3rem; } .found img.post { max-height: 45vh; } .found iframe.post.post { max-height: 45vh; }
+.looking { display: grid; place-items: center; height: 14rem; border-radius: .6rem; background: var(--soft); animation: looking 1.2s ease-in-out infinite alternate; }
+@keyframes looking { to { opacity: .55; } }
+@media (prefers-reduced-motion: reduce) { .looking { animation: none; } }

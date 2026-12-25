@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import assert from 'node:assert/strict';
 import ExcelJS from 'exceljs';
 import { makeXlsx } from '../public/xlsx.js';
+import { linkOf, pageAbout } from '../src/links.js';
 
 const PORT = 8799, BASE = `http://localhost:${PORT}`, CODE = 'test-setup-code';
 const store = mkdtempSync(join(tmpdir(), 'cadres-test-'));
@@ -688,7 +689,18 @@ try {
     assert.deepEqual([a.unit, u.unit, forArea.unit], [null, 'Riverside', 'Riverside']);
     await statusOf(who.ua, [['GET', `/posters/${a.id}`, undefined, 404], ['GET', `/posters/${a.id}/thumb`, undefined, 404], ['PUT', `/posters/${a.id}`, { data: {}, thumb: jpeg }, 404], ['GET', `/poster-images/${areaPic}`, undefined, 404], ['GET', `/poster-images/${logo}`, undefined, 200], ['DELETE', `/poster-images/${logo}`, undefined, 403], ['GET', `/poster-images/${unitPic}`, undefined, 200], ['GET', `/posters/program/${foreign}`, undefined, 404]]);
     assert.deepEqual((await who.ua('GET', '/posters')).data.posters.map((p) => p.id).sort(), [u.id, forArea.id].sort()); assert.equal((await who.aa('GET', '/posters')).data.posters.length, 3); assert.equal((await who.aa('GET', `/poster-images/${unitPic}`)).status, 200);
+    // Links on a program: a unit sees the area's, and changes only its own.
+    const insta = 'Look at this https://www.instagram.com/someone/reel/AbC_1-x/?igsh=zzz';
+    const add = (w, g, url = insta, more) => w('POST', `/programs/${g}/links`, { url, title: 'Reel', thumb: jpeg, ...more });
+    const al = (await add(who.aa, area)).data, ul = (await add(who.ua, own, 'https://example.com/a?utm_source=x&b=1', { title: '', thumb: null })).data;
+    assert.deepEqual([al.url, al.site, al.pictured, ul.url, ul.embed, ul.title, ul.pictured], ['https://www.instagram.com/reel/AbC_1-x/', 'Instagram', 1, 'https://example.com/a?b=1', null, 'example.com post', 0]);
+    assert.equal((await add(who.aa, area)).status, 409);
+    for (const bad of ['', 'hello', 'javascript:alert(1)', 'http://localhost/x', 'http://127.0.0.1/x', 'http://[::1]/', 'https://a.internal/', 'https://example.com:8080/', 'https://u:p@example.com/']) { assert.equal((await add(who.aa, area, bad)).status, 400, bad); assert.equal((await who.aa('POST', '/links/look', { url: bad })).status, 400, bad); }
+    assert.deepEqual((await who.ua('GET', '/posters')).data.links.map((l) => l.id).sort(), [al.id, ul.id].sort());
+    await statusOf(who.ua, [['GET', `/links/${al.id}/thumb`, undefined, 200], ['DELETE', `/links/${al.id}`, undefined, 403], ['POST', `/programs/${area}/links`, { url: insta }, 403], ['POST', `/programs/${foreign}/links`, { url: insta }, 404], ['POST', '/programs/1/links', { url: insta }, 404], ['DELETE', `/links/${ul.id}`, undefined, 200]]);
     await admin('PUT', '/area', { area_id: home.id });
+    await statusOf(admin, [['GET', `/links/${al.id}/thumb`, undefined, 404], ['DELETE', `/links/${al.id}`, undefined, 404]]);
+    assert.deepEqual((await admin('GET', '/posters')).data.links, []);
     await statusOf(admin, [['GET', `/posters/${a.id}`, undefined, 404], ['GET', `/poster-images/${logo}`, undefined, 404], ['GET', `/programs/${area}`, undefined, 404], ['PUT', '/programs/1/entries', { person_ids: [57], caller_id: other.id }, 400]]);
     assert.ok(!(await admin('GET', '/posters')).data.logos.some((l) => l.id === logo));
   });
@@ -727,6 +739,18 @@ try {
     assert.equal((await admin('DELETE', `/areas/${test}`)).status, 200);
     await admin('DELETE', `/programs/${everyone.id}`); await admin('DELETE', `/programs/${past}`);
     assert.deepEqual((await admin('GET', '/me')).data.user.areas.map((a) => a.name).sort(), [home.name, 'Second'].sort());
+  });
+  await check('links: each site gives the address that shows the post, and what its page says is read', async () => {
+    const of = (u) => { const l = linkOf(u); return [l.site, l.url, l.embed && new URL(l.embed).hostname, l.shape]; };
+    assert.deepEqual(of('https://instagram.com/p/XyZ/?utm_source=a'), ['Instagram', 'https://www.instagram.com/p/XyZ/', 'www.instagram.com', 'post']);
+    assert.deepEqual(of('https://www.instagram.com/someone/'), ['Instagram', 'https://www.instagram.com/someone/', null, null]);
+    assert.deepEqual(of('https://m.facebook.com/page/posts/123?mibextid=q'), ['Facebook', 'https://www.facebook.com/page/posts/123', 'www.facebook.com', 'post']);
+    assert.deepEqual(of('https://www.facebook.com/watch/?v=99&ref=x'), ['Facebook', 'https://www.facebook.com/watch/?v=99', 'www.facebook.com', 'square']);
+    assert.deepEqual(of('https://youtu.be/jNQXAC9IVRw?si=1'), ['YouTube', 'https://www.youtube.com/watch?v=jNQXAC9IVRw', 'www.youtube-nocookie.com', 'wide']);
+    assert.deepEqual(of('https://twitter.com/jack/status/20?s=1'), ['X', 'https://x.com/jack/status/20', 'platform.twitter.com', 'post']);
+    assert.deepEqual(of('https://notinstagram.com/p/XyZ/'), ['notinstagram.com', 'https://notinstagram.com/p/XyZ/', null, null]);
+    assert.deepEqual(pageAbout('<meta property="og:title" content="Page on Instagram: &quot;Grand rally &#x1f389;\nJoin us&quot;"><meta content="https://a.b/c.jpg?x=1&amp;y=2" property="og:image">'), { title: 'Grand rally 🎉', image: 'https://a.b/c.jpg?x=1&y=2' });
+    const policy = readFileSync('public/_headers', 'utf8'); for (const h of ['www.instagram.com', 'www.facebook.com', 'www.youtube-nocookie.com', 'platform.twitter.com']) assert.ok(policy.includes(`https://${h}`), h);
   });
   await check('password guessing is stopped', async () => {
     let last; for (let i = 0; i < 9; i++) last = await anon('POST', '/login', { phone: '+919000000000', password: 'guess' + i });

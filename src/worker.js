@@ -2,6 +2,7 @@ import { hashPassword, verifyPassword, sha256, sameSecret, randomToken } from '.
 import { normalizePhone } from './phone.js';
 import { HttpError, fail, ROLES, LEVELS, ACCESS, PICKED, USER, userFrom, inScope, inProgram, seesAll, mayPeople, mayManage, editsSome, levelOf, allows, mayPlace, needProgram, findPlace } from './access.js';
 import { exampleArea, TEST_IDS } from './example.js';
+import { linkOf, look, readUrl } from './links.js';
 
 const TYPES = ['Member', 'Worker', 'Associate'];
 const PERSON_STATUSES = ['Active', 'Inactive', 'Abroad', 'Other state'];
@@ -684,13 +685,20 @@ function readPoster(body) {
 const dropUnused = (db) => db.prepare("DELETE FROM poster_images WHERE kind = 'photo' AND at < ? AND id NOT IN (SELECT i.value FROM posters p, json_each(p.images) i)").bind(stamp(Date.now() - 864e5));
 const kept = (data, type) => new Response(Uint8Array.fromBase64(data), { headers: { 'Content-Type': type, 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'private, max-age=31536000, immutable', Vary: 'Cookie' } });
 
+// Links are the program's own, so everyone who can make posters for it sees them, and whoever runs it adds and deletes them.
+const linksFor = (user, g) => levelOf(user, g) === 'write' || (!user.role && !!user.posters && postersFor(user, g));
+const LINK = 'l.id, l.program_id, l.url, l.title, l.at, l.thumb IS NOT NULL AS pictured, (SELECT name FROM people WHERE id = l.by_id) AS by_name';
+const withLink = (l) => ({ ...l, ...linkOf(l.url) });
+
 route('GET', '/posters', 'posters', async ({ db, user }) => {
-  const [posters, programs, logos] = await db.batch([
+  const [posters, programs, logos, links] = await db.batch([
     db.prepare(`SELECT ${POSTER} FROM posters p WHERE ${posterScope(user, 'p')} ORDER BY p.updated_at DESC, p.id DESC`),
     db.prepare('SELECT id, name, date, alt_date, planned, ended_at, dropped_at, area_id, unit FROM programs WHERE area_id = ? OR area_id IS NULL ORDER BY date IS NULL, date DESC, id DESC').bind(user.area.id),
     db.prepare("SELECT id, name FROM poster_images WHERE kind = 'logo' AND area_id = ? ORDER BY id").bind(user.area.id),
+    db.prepare(`SELECT ${LINK} FROM program_links l JOIN programs g ON g.id = l.program_id WHERE g.area_id = ? OR g.area_id IS NULL ORDER BY l.id DESC`).bind(user.area.id),
   ]);
-  return json({ posters: posters.results, programs: programs.results.filter((g) => postersFor(user, g)).map(({ area_id, ...g }) => ({ ...g, place: area_id === null ? 'all' : g.unit === null ? 'area' : 'unit', level: levelOf(user, { ...g, area_id }) })), logos: logos.results });
+  const seen = programs.results.filter((g) => postersFor(user, g)), ids = new Set(seen.map((g) => g.id));
+  return json({ posters: posters.results, links: links.results.filter((l) => ids.has(l.program_id)).map(withLink), programs: seen.map(({ area_id, ...g }) => ({ ...g, links: linksFor(user, { ...g, area_id }), place: area_id === null ? 'all' : g.unit === null ? 'area' : 'unit', level: levelOf(user, { ...g, area_id }) })), logos: logos.results });
 });
 
 // What a program can fill in on a poster.
@@ -730,6 +738,36 @@ route('PUT', '/posters/:id', 'posters', async ({ db, user, body, ids }) => {
 
 route('DELETE', '/posters/:id', 'posters', async ({ db, user, ids }) => {
   await db.batch([db.prepare(`DELETE FROM posters WHERE id = ? AND ${posterScope(user)}`).bind(ids[0]), dropUnused(db)]);
+  return json({ ok: true });
+});
+
+// ----- links to posts -----
+
+const linkedProgram = async (db, user, id) => { const g = await findPlace(db, id); return g && postersFor(user, g) ? g : fail(404, 'That program no longer exists.'); };
+
+// What a link leads to, for showing it before it is added.
+route('POST', '/links/look', 'posters', async ({ body }) => json(await look(body.url)));
+
+route('POST', '/programs/:id/links', 'posters', async ({ db, user, body, ids }) => {
+  const g = await linkedProgram(db, user, ids[0]);
+  if (!linksFor(user, g)) fail(403, 'Only those who run this program can add links to it.');
+  const link = linkOf(readUrl(body.url).href), thumb = body.thumb ? readJpeg(body.thumb, 200000) : null;
+  const row = await db.prepare('INSERT INTO program_links (program_id, url, title, thumb, by_id, at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING RETURNING id')
+    .bind(g.id, link.url, text(body.title) || `${link.site} post`, thumb, user.id, stamp(Date.now())).first() || fail(409, 'This link is already on the program.');
+  return json(withLink(await db.prepare(`SELECT ${LINK} FROM program_links l WHERE l.id = ?`).bind(row.id).first()), 201);
+});
+
+route('GET', '/links/:id/thumb', 'posters', async ({ db, user, ids }) => {
+  const row = await db.prepare('SELECT program_id, thumb FROM program_links WHERE id = ?').bind(ids[0]).first();
+  if (!row?.thumb) fail(404, 'That link no longer exists.');
+  await linkedProgram(db, user, row.program_id);
+  return kept(row.thumb, 'image/jpeg');
+});
+
+route('DELETE', '/links/:id', 'posters', async ({ db, user, ids }) => {
+  const row = await db.prepare('SELECT program_id FROM program_links WHERE id = ?').bind(ids[0]).first();
+  if (row && !linksFor(user, await linkedProgram(db, user, row.program_id))) fail(403, 'Only those who run this program can delete its links.');
+  if (row) await db.prepare('DELETE FROM program_links WHERE id = ?').bind(ids[0]).run();
   return json({ ok: true });
 });
 

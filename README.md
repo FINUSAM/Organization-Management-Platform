@@ -18,7 +18,7 @@ It is built for phones first, with a larger layout on desktop, and runs on Cloud
 - **Responsibilities** — put people in charge of things in a program, such as convenor, food, delegation or media. Add more to the list at any time, and set aside the ones a program does not need.
 - **Agenda** — list what happens in a program, in order, with the time and who does it.
 - **Report and photos** — end a program when it is over, then submit its report and add photos.
-- **Posters** — make a poster from one of 12 templates, for a program (its name, date, time and guests are filled in) or on its own. Change the words, colors, fonts, photos, background, logos and size, then download or share it. Posters made in another app can be uploaded and kept with the rest. See [Posters](#posters).
+- **Posters** — make a poster from one of 12 templates, for a program (its name, date, time and guests are filled in) or on its own. Change the words, colors, fonts, photos, background, logos and size, then download or share it. Posters made in another app can be uploaded and kept with the rest, and so can links to posts on Instagram, Facebook and elsewhere, shown with a preview. See [Posters](#posters).
 - **Works offline** — keep working without a connection; changes are sent when it is back. See [Working offline](#working-offline).
 - **Overview** — live counts of members by unit, type, tier and status.
 - **Test area** — an area with made-up people and programs, for trying things without touching the real ones.
@@ -30,7 +30,7 @@ The app keeps working without an internet connection.
 
 - **Reading:** pages you have opened are saved on your device and shown again when there is no connection.
 - **Changing:** follow-up entries, caller assignments, responsibilities, the agenda and a person's details can be changed offline. They wait on the device and are sent, in order, when the connection is back.
-- **Needs a connection:** logging in, logins and passwords, adding or deleting people, creating, starting, ending or deleting programs, switching area, changing areas or units, changing the schedule or the term, submitting a report, adding photos and saving posters. A report you are writing, or a change to a poster you had open, is kept on the device until it can be saved.
+- **Needs a connection:** logging in, logins and passwords, adding or deleting people, creating, starting, ending or deleting programs, switching area, changing areas or units, changing the schedule or the term, submitting a report, adding photos, saving posters and adding links. A report you are writing, or a change to a poster you had open, is kept on the device until it can be saved.
 
 When two people change the same thing, these rules decide the result:
 
@@ -88,6 +88,7 @@ The rules live in `src/access.js`. The server checks every request; the screens 
 - **Sizes:** Instagram post, story, square and A4 for print, as JPG or PNG. The layout adjusts to each size.
 - **Photos:** a photo whose background is already removed (PNG) keeps its see-through parts.
 - **Uploads:** a finished poster (JPG or PNG) can be added to a program as it is. It can be shared, replaced or deleted, but the words on it cannot be edited.
+- **Links:** add the link of a public post on Instagram, Facebook, YouTube, X or any other site to a program. Its picture is shown with the posters, and tapping it opens the post itself. A site that gives no picture shows the post right there. Private posts cannot be previewed.
 - **Logos:** added once, then available to everyone who makes posters.
 - **Two people editing one poster:** whoever saves second gets their version saved as a copy, so neither is lost.
 
@@ -183,7 +184,7 @@ Then add the first person and create the admin login the same way as in "Getting
 
 | Path | What it holds |
 | --- | --- |
-| `src/` | The API (`worker.js`), who may see and change what (`access.js`), and the made-up people of a test area (`example.js`) |
+| `src/` | The API (`worker.js`), who may see and change what (`access.js`), links to posts (`links.js`), and the made-up people of a test area (`example.js`) |
 | `public/` | The screens: one HTML page, one stylesheet, the app script, the offline queue (`offline.js`), a service worker (`sw.js`), and the poster maker (`posters.js`, `poster-art.js`, `qr.js`, `fonts/`) |
 | `migrations/` | Database changes, applied in order |
 | `test/` | API tests |
@@ -217,6 +218,7 @@ For now they also need a private member list that is not part of this repository
 - Repeated wrong passwords are blocked for a while.
 - The server checks what each person may see and change on every request.
 - Pages saved for offline use stay on the device. They are removed when you log out, or when your access changes.
+- Opening a linked post loads it from its own site (Instagram, Facebook and so on), which can see that it was opened.
 - Photos are shrunk on the device before they are sent, which also removes the location stored in them.
 - Member data and secrets are never committed. Keep `.dev.vars` and the `data/` folder out of version control.
 

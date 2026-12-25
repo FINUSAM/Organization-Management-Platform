@@ -162,16 +162,83 @@ async function drawSamples(root) {
 }
 const sampleButtons = (now) => `<div class="posters">${Object.entries(TEMPLATES).flatMap(([id, t]) => (t.kinds ? Object.entries(t.kinds).map(([k, label]) => [`${id}:${k}`, label, k === 'wishes' ? 'Weddings, congratulations' : k === 'condolence' ? 'When someone has passed away' : 'Days to remember']) : [[id, t.name, t.about]])).map(([key, name, about]) =>
   `<button data-template="${key}"${key === now ? ' aria-current="true"' : ''}><canvas data-sample="${key}" width="360" height="450" aria-hidden="true"></canvas><b>${name}</b><small>${about}</small></button>`).join('')}</div>`;
-const pickTemplate = (title, note, now, upload) => K.dialog(`${K.dialogHead(title, note)}${upload ? `<div class="line"><label class="btn wide">${K.icon('upload')}Upload a finished poster<input type="file" accept="image/*" multiple></label></div>` : ''}${sampleButtons(now)}`, (d, close) => {
+const pickTemplate = (title, note, now, upload, link) => K.dialog(`${K.dialogHead(title, note)}${upload ? `<div class="line ways"><label class="btn wide">${K.icon('upload')}Upload a finished poster<input type="file" accept="image/*" multiple></label>${link ? `<button class="btn wide" data-link>${K.icon('link')}Add an Instagram, Facebook or other link</button>` : ''}</div>` : ''}${sampleButtons(now)}`, (d, close) => {
   if (upload) d.querySelector('[type=file]').onchange = (e) => { if (e.target.files.length) close([...e.target.files]); };
+  if (link) d.querySelector('[data-link]').onclick = () => close('link');
   d.querySelector('.posters').onclick = (e) => { const b = e.target.closest('[data-template]'); if (b) close(b.dataset.template); };
   drawSamples(d);
 }, 'large');
 
-const pickProgram = (programs, note) => K.dialog(`${K.dialogHead('Which program is it for?', note)}
+const pickProgram = (programs, note, must) => K.dialog(`${K.dialogHead('Which program is it for?', note)}
   <div class="menu">${[...programs].sort((a, b) => K.STAGE_ORDER[K.stageOf(a)] - K.STAGE_ORDER[K.stageOf(b)]).map((g) =>
-    `<button data-program="${g.id}"><span class="grow">${K.esc(g.name)}</span><span class="muted">${[K.esc(K.placeLabel(g)), K.dates(g)].filter(Boolean).join(' · ')}</span>${K.icon('next')}</button>`).join('')}<button data-program="0"><span class="grow">Not for a program</span>${K.icon('next')}</button></div>`, (d, close) => {
+    `<button data-program="${g.id}"><span class="grow">${K.esc(g.name)}</span><span class="muted">${[K.esc(K.placeLabel(g)), K.dates(g)].filter(Boolean).join(' · ')}</span>${K.icon('next')}</button>`).join('')}${must ? '' : `<button data-program="0"><span class="grow">Not for a program</span>${K.icon('next')}</button>`}</div>`, (d, close) => {
   d.querySelector('.menu').onclick = (e) => { const b = e.target.closest('[data-program]'); if (b) close({ id: Number(b.dataset.program) }); };
+});
+
+// ---------- links to posts ----------
+
+// The post itself, in a frame from its own site. The sites that say how tall it is are listened to (fitFrames).
+const frameOf = (l) => `<iframe class="post ${l.shape}" src="${K.esc(l.embed)}" title="${K.esc(l.title || l.site)}" loading="lazy" allowfullscreen allow="encrypted-media; picture-in-picture; fullscreen" referrerpolicy="strict-origin-when-cross-origin" sandbox="allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox allow-presentation"></iframe>`;
+addEventListener('message', (e) => {
+  if (!['https://www.instagram.com', 'https://platform.twitter.com'].includes(e.origin)) return;
+  const frame = [...document.querySelectorAll('iframe.post')].find((f) => f.contentWindow === e.source);
+  let said = e.data;
+  if (typeof said === 'string') { try { said = JSON.parse(said); } catch { return; } }
+  const height = said?.type === 'MEASURE' ? said.details?.height : said?.['twttr.embed']?.method === 'twttr.private.resize' ? said['twttr.embed'].params?.[0]?.height : 0;
+  if (frame && height > 100 && height < 4000) frame.style.height = `${Math.ceil(height) + 6}px`;
+});
+// One with a picture is a card like a poster's, and opens the post when tapped. Without one the post is shown right there.
+const linkCard = (l) => (l.pictured || !l.embed
+  ? `<button data-post="${l.id}"${l.pictured ? '' : ' class="plain"'}>${l.pictured ? `<img src="/api/links/${l.id}/thumb" loading="lazy" alt="">` : K.icon('link')}<b>${K.esc(l.title)}</b><small>${K.esc(l.site)}</small></button>`
+  : `<div class="live">${frameOf(l)}<button data-post="${l.id}"><b>${K.esc(l.title)}</b><small>${K.esc(l.site)}</small></button></div>`);
+// The ones with a picture first, so they line up with the posters.
+const linkCards = (list) => [...list].sort((a, b) => b.pictured - a.pictured || !!b.embed - !!a.embed).map(linkCard).join('');
+// Resolves true when it was deleted.
+const showLink = (l, may) => K.dialog(`${K.dialogHead(l.title, [l.site, l.by_name && `Added by ${l.by_name}`].filter(Boolean).join(' · '))}
+    ${l.embed ? frameOf(l) : l.pictured ? `<img class="post" src="/api/links/${l.id}/thumb" alt="">` : ''}
+    <div class="actions">${may ? '<button class="btn danger" data-delete>Delete</button>' : ''}<a class="btn primary" href="${K.esc(l.url)}" target="_blank" rel="noopener noreferrer">Open in ${K.esc(l.site)}</a></div>`, (d, close) => {
+  if (may) d.querySelector('[data-delete]').onclick = async () => {
+    if (!(await K.confirmDialog('Delete this link?', `It is removed from the program. The post stays on ${l.site}.`, 'Delete link'))) return;
+    try { await K.api('DELETE', `/links/${l.id}`); close(true); } catch (e) { K.toast(e.message); }
+  };
+}, 'viewer');
+
+// The picture the site gave, made small enough to keep.
+async function smallPicture(src) {
+  const img = new Image();
+  img.src = src;
+  await img.decode();
+  const c = document.createElement('canvas'), k = Math.min(1, 480 / img.naturalWidth, 900 / img.naturalHeight), g = c.getContext('2d');
+  c.width = Math.max(1, Math.round(img.naturalWidth * k)); c.height = Math.max(1, Math.round(img.naturalHeight * k));
+  g.fillStyle = '#ffffff'; g.fillRect(0, 0, c.width, c.height); g.imageSmoothingQuality = 'high'; g.drawImage(img, 0, 0, c.width, c.height);
+  return [.8, .6, .4].map((q) => c.toDataURL('image/jpeg', q).split(',')[1]).find((x) => x.length < 190000);
+}
+// Asks for a link and shows what it leads to before it is added. Resolves to the saved link.
+const addLink = (program) => K.dialog(`${K.dialogHead('Add a link', program.name)}<form class="grid2">
+    <label class="field wide">Link of the post<input name="url" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Paste it here" required></label>
+    <div class="wide found" aria-live="polite"><p class="muted small">In Instagram or Facebook, open the post, tap Share, then Copy link.</p></div>
+    <label class="field wide" hidden>Name<input name="title" maxlength="200"></label>
+    <p class="error wide" role="alert"></p><div class="actions wide"><button class="btn primary" disabled>Add link</button></div></form>`, (d, close) => {
+  const form = d.querySelector('form'), box = d.querySelector('.found'), name = form.elements.title, add = d.querySelector('.primary'), error = d.querySelector('.error');
+  let link = null, asked = '', timer, thumb = null;
+  const find = async () => {
+    const url = form.url.value.trim();
+    if (!url || url === asked) return;
+    asked = url; link = null; thumb = null; add.disabled = true; error.textContent = '';
+    box.innerHTML = '<p class="looking muted">Getting the preview…</p>';
+    try {
+      const got = await K.api('POST', '/links/look', { url });
+      if (url !== asked) return;
+      thumb = got.image ? await smallPicture(got.image).catch(() => null) : null;
+      if (url !== asked) return;
+      link = got; name.value = got.title; name.closest('label').hidden = false; add.disabled = false;
+      box.innerHTML = thumb ? '<img class="post" alt="">' : got.embed ? frameOf(got) : `<p class="muted small">${K.esc(got.site)} gave no picture for this link. It can still be added.</p>`;
+      if (thumb) box.firstChild.src = `data:image/jpeg;base64,${thumb}`;
+    } catch (e) { if (url === asked) { box.innerHTML = ''; error.textContent = e.message; asked = ''; } }
+  };
+  form.url.oninput = () => { clearTimeout(timer); timer = setTimeout(find, 500); };
+  form.url.onchange = find;
+  K.onSubmit(form, async (f) => { if (!link) return find(); close(await K.api('POST', `/programs/${program.id}/links`, { url: link.url, title: f.title, thumb })); });
 });
 
 // ---------- the list ----------
@@ -184,20 +251,25 @@ const card = (p) => `<a href="#/poster/${p.id}"><img src="/api/posters/${p.id}/t
 export async function list(kit, id, current) {
   K = kit;
   await flush();
-  const { posters, programs } = await K.api('GET', '/posters');
+  const { posters, programs, links = [] } = await K.api('GET', '/posters');
   if (!current()) return;
-  const one = programs.find((g) => g.id === id), add = '<button class="btn primary" id="new">New poster</button>';
+  const one = programs.find((g) => g.id === id), add = '<button class="btn primary" id="new">Add poster</button>';
   if (one) {
-    const own = posters.filter((p) => p.program_id === id);
+    const own = posters.filter((p) => p.program_id === id), posts = links.filter((l) => l.program_id === id);
     K.frame(sees(one) ? 'programs' : 'posters', `${sees(one) ? K.programHead(one, 'posters', add) : `<a class="back" href="#/posters">${K.icon('back')}Posters</a><div class="head"><h1>${K.esc(one.name)}</h1>${add}</div>`}
-      ${own.length ? `<div class="posters">${own.map(card).join('')}</div>` : '<p class="empty">No posters for this program yet. Make one with its name, date, time and guests filled in, or upload one you already have.</p>'}`);
+      ${own.length + posts.length ? `<div class="posters">${own.map(card).join('')}${linkCards(posts)}</div>` : '<p class="empty">No posters for this program yet. Make one with its name, date, time and guests filled in, upload one you already have, or add its link from Instagram, Facebook or elsewhere.</p>'}`);
   } else {
     // The program with the newest poster comes first.
-    const groups = [...new Set(posters.map((p) => p.program_id))].map((g) => [programs.find((x) => x.id === g), posters.filter((p) => p.program_id === g)]);
+    const newest = [...posters.map((p) => [p.updated_at, p.program_id]), ...links.map((l) => [l.at, l.program_id])].sort((a, b) => b[0].localeCompare(a[0]));
+    const groups = [...new Set(newest.map(([, g]) => g))].map((g) => [programs.find((x) => x.id === g), posters.filter((p) => p.program_id === g), links.filter((l) => l.program_id === g)]);
     K.frame('posters', `<div class="head"><h1>Posters</h1>${add}</div>
-      ${groups.map(([g, own]) => `<section><h3>${g ? `<a href="#/posters/${g.id}">${K.esc(g.name)}</a> <span class="muted">${[K.esc(K.placeLabel(g)), K.dates(g)].filter(Boolean).join(' · ')}</span>` : 'Not for a program'}</h3><div class="posters">${own.map(card).join('')}</div></section>`).join('')
-      || '<p class="empty">No posters yet. Make one from a template, or upload one you already have.</p>'}`);
+      ${groups.map(([g, own, posts]) => `<section><h3>${g ? `<a href="#/posters/${g.id}">${K.esc(g.name)}</a> <span class="muted">${[K.esc(K.placeLabel(g)), K.dates(g)].filter(Boolean).join(' · ')}</span>` : 'Not for a program'}</h3><div class="posters">${own.map(card).join('')}${linkCards(posts)}</div></section>`).join('')
+      || '<p class="empty">No posters yet. Make one from a template, upload one you already have, or add a link to one on Instagram, Facebook or elsewhere.</p>'}`);
   }
+  K.$('main').addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-post]'), l = b && links.find((x) => x.id === Number(b.dataset.post));
+    if (l && (await showLink(l, programs.find((g) => g.id === l.program_id)?.links)) && current()) K.visitHash(location.hash);
+  });
   const upload = async (files, program) => {
     const button = K.$('#new'), added = [];
     button.disabled = true; button.setAttribute('aria-busy', 'true');
@@ -213,8 +285,14 @@ export async function list(kit, id, current) {
     if (current()) K.visitHash(added.length === 1 && files.length === 1 ? `#/poster/${added[0]}` : location.hash);
   };
   const make = async (program) => {
-    const chosen = await pickTemplate('New poster', 'Choose a template, or upload a poster made in another app.', null, true);
+    const linkable = programs.filter((g) => g.links && (!program || g.id === program));
+    const chosen = await pickTemplate('Add poster', 'Choose a template, or bring one you already have.', null, true, linkable.length > 0);
     if (!chosen) return;
+    if (chosen === 'link') {
+      const to = program || (await pickProgram(linkable, '', true))?.id;
+      if (to && (await addLink(programs.find((g) => g.id === to))) && current()) { K.toast('Link added'); K.visitHash(`#/posters/${to}`); }
+      return;
+    }
     const files = Array.isArray(chosen) && chosen;
     const from = program || (programs.length ? (await pickProgram(programs, files ? '' : 'Its name, date, time and guests are put on the poster. You can change them.'))?.id : 0);
     if (from === undefined) return;
