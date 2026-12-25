@@ -17,7 +17,7 @@ It is built for phones first, with a larger layout on desktop, and runs on Cloud
 - **Responsibilities** — put people in charge of things in a program, such as convenor, food, delegation or media. Add more to the list at any time, and set aside the ones a program does not need.
 - **Agenda** — list what happens in a program, in order, with the time and who does it.
 - **Report and photos** — end a program when it is over, then submit its report and add photos.
-- **Posters** — make a poster from one of 12 templates, for a program (its name, date, time and guests are filled in) or on its own. Change the words, colors, fonts, photos, background, logos and size, then download or share it. See [Posters](#posters).
+- **Posters** — make a poster from one of 12 templates, for a program (its name, date, time and guests are filled in) or on its own. Change the words, colors, fonts, photos, background, logos and size, then download or share it. Posters made in another app can be uploaded and kept with the rest. See [Posters](#posters).
 - **Works offline** — keep working without a connection; changes are sent when it is back. See [Working offline](#working-offline).
 - **Overview** — live counts of members by unit, type, tier and status.
 - **Export** — download lists as a spreadsheet (.xlsx), or copy them as plain text to share in a chat.
@@ -68,6 +68,7 @@ The rules live in `ACCESS` in `src/worker.js`. The server checks every request; 
 - **Editing:** tap anything on the poster to change it, or drag it to move it. Changes save by themselves, and Undo takes them back.
 - **Sizes:** Instagram post, story, square and A4 for print, as JPG or PNG. The layout adjusts to each size.
 - **Photos:** a photo whose background is already removed (PNG) keeps its see-through parts.
+- **Uploads:** a finished poster (JPG or PNG) can be added to a program as it is. It can be shared, replaced or deleted, but the words on it cannot be edited.
 - **Logos:** added once, then available to everyone who makes posters.
 - **Two people editing one poster:** whoever saves second gets their version saved as a copy, so neither is lost.
 

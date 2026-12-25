@@ -63,6 +63,7 @@ const ICONS = {
   checks: '<path d="m2 12.5 4.5 4.5L15 8M11.5 15.5 13 17l9.5-9.5"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   down: '<path d="m6 9 6 6 6-6"/>',
+  upload: '<path d="M12 15.5V4"/><path d="m7 8.5 5-5 5 5"/><path d="M4.5 15v4a1.5 1.5 0 0 0 1.5 1.5h12a1.5 1.5 0 0 0 1.5-1.5v-4"/>',
   up: '<path d="m6 15 6-6 6 6"/>',
   swap: '<path d="M7 4 3 8l4 4M3 8h14M17 12l4 4-4 4M21 16H7"/>',
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',

@@ -84,6 +84,47 @@ async function sendPicture(file, side, kind = 'photo') {
   return { id, ...(cut && { cut }) };
 }
 
+// A finished poster made in another app. It is kept as sharp as there is room for, and never cropped.
+async function readFinished(file) {
+  const img = await createImageBitmap(file).catch(() => null);
+  if (!img) throw new Error(/pdf$/i.test(file.name) ? 'A PDF cannot be added. Save the poster as a picture (JPG or PNG) first.' : `${file.name} could not be read as a picture.`);
+  const draw = (w, h) => {
+    const c = document.createElement('canvas'), k = Math.min(1, w / img.width, h / img.height), g = c.getContext('2d');
+    c.width = Math.max(1, Math.round(img.width * k)); c.height = Math.max(1, Math.round(img.height * k));
+    g.fillStyle = '#ffffff'; g.fillRect(0, 0, c.width, c.height);
+    g.imageSmoothingQuality = 'high'; g.drawImage(img, 0, 0, c.width, c.height);
+    return c;
+  };
+  const code = (c, type, q) => c.toDataURL(`image/${type}`, q).split(',')[1];
+  try {
+    const small = draw(360, 900), thumb = [.78, .5, .3].map((q) => code(small, 'jpeg', q)).find((d) => d.length < 190000);
+    if (!thumb) throw new Error('That picture is too large.');
+    for (const max of [3508, 2400, 1600]) {
+      const c = draw(max, max);
+      if (file.type === 'image/png') { const data = code(c, 'png'); if (data.length < 1450000) return { data, thumb }; }
+      for (const q of [.93, .85, .75]) { const data = code(c, 'jpeg', q); if (data.length < 1450000) return { data, thumb }; }
+    }
+    throw new Error('That picture is too large.');
+  } finally { img.close(); }
+}
+async function sendFinished(file) {
+  const { data, thumb } = await readFinished(file), { id } = await K.api('POST', '/poster-images', { key: crypto.randomUUID(), kind: 'photo', data });
+  return { data: { upload: { id } }, images: [id], thumb };
+}
+
+const asFile = (blob, name) => new File([blob], `${name.replace(/[\\/:*?"<>|]+/g, ' ').trim() || 'Poster'}.${blob.type === 'image/png' ? 'png' : 'jpg'}`, { type: blob.type });
+function saveFile(f) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(f); a.download = f.name; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+  K.toast('Poster downloaded');
+}
+const shareFile = (f) => navigator.share({ files: [f] }).catch((x) => { if (x.name !== 'AbortError') throw new Error('Sharing did not work here. Use Download instead.'); });
+const askName = (name) => K.dialog(`${K.dialogHead('Rename')}<form class="grid2"><label class="field wide">Name<input name="name" value="${K.esc(name)}" maxlength="200" required></label><p class="error wide" role="alert"></p><div class="actions wide"><button class="btn primary">Save</button></div></form>`, (d, close) => K.onSubmit(d.querySelector('form'), async (f) => close(f.name.trim())));
+const askDelete = (name) => K.confirmDialog(`Delete ${name}?`, 'The poster is removed for everyone. This cannot be undone.', 'Delete poster');
+const menuOf = (name, items) => K.dialog(`${K.dialogHead(name)}<div class="menu">${items.map(([key, label, now]) => `<button data-do="${key}"><span class="grow">${label}</span>${now ? `<span class="muted">${K.esc(now)}</span>` : ''}${K.icon('next')}</button>`).join('')}</div>`,
+  (d, close) => { d.querySelector('.menu').onclick = (e) => { const b = e.target.closest('[data-do]'); if (b) close(b.dataset.do); }; });
+
 // ---------- starting one ----------
 
 const longDate = (d) => new Date((d.length === 7 ? d + '-01' : d) + 'T00:00:00').toLocaleDateString('en-GB', { ...(d.length > 7 && { day: 'numeric' }), month: 'long', year: 'numeric' });
@@ -121,7 +162,8 @@ async function drawSamples(root) {
 }
 const sampleButtons = (now) => `<div class="posters">${Object.entries(TEMPLATES).flatMap(([id, t]) => (t.kinds ? Object.entries(t.kinds).map(([k, label]) => [`${id}:${k}`, label, k === 'wishes' ? 'Weddings, congratulations' : k === 'condolence' ? 'When someone has passed away' : 'Days to remember']) : [[id, t.name, t.about]])).map(([key, name, about]) =>
   `<button data-template="${key}"${key === now ? ' aria-current="true"' : ''}><canvas data-sample="${key}" width="360" height="450" aria-hidden="true"></canvas><b>${name}</b><small>${about}</small></button>`).join('')}</div>`;
-const pickTemplate = (title, note, now) => K.dialog(`${K.dialogHead(title, note)}${sampleButtons(now)}`, (d, close) => {
+const pickTemplate = (title, note, now, upload) => K.dialog(`${K.dialogHead(title, note)}${upload ? `<div class="line"><label class="btn wide">${K.icon('upload')}Upload a finished poster<input type="file" accept="image/*" multiple></label></div>` : ''}${sampleButtons(now)}`, (d, close) => {
+  if (upload) d.querySelector('[type=file]').onchange = (e) => { if (e.target.files.length) close([...e.target.files]); };
   d.querySelector('.posters').onclick = (e) => { const b = e.target.closest('[data-template]'); if (b) close(b.dataset.template); };
   drawSamples(d);
 }, 'large');
@@ -146,19 +188,35 @@ export async function list(kit, id, current) {
   if (one) {
     const own = posters.filter((p) => p.program_id === id);
     K.frame(K.can.program(id) ? 'programs' : 'posters', `${K.can.program(id) ? K.programHead(one, 'posters', add) : `<a class="back" href="#/posters">${K.icon('back')}Posters</a><div class="head"><h1>${K.esc(one.name)}</h1>${add}</div>`}
-      ${own.length ? `<div class="posters">${own.map(card).join('')}</div>` : '<p class="empty">No posters for this program yet. A new one starts with its name, date, time and guests filled in.</p>'}`);
+      ${own.length ? `<div class="posters">${own.map(card).join('')}</div>` : '<p class="empty">No posters for this program yet. Make one with its name, date, time and guests filled in, or upload one you already have.</p>'}`);
   } else {
     // The program with the newest poster comes first.
     const groups = [...new Set(posters.map((p) => p.program_id))].map((g) => [programs.find((x) => x.id === g), posters.filter((p) => p.program_id === g)]);
     K.frame('posters', `<div class="head"><h1>Posters</h1>${add}</div>
       ${groups.map(([g, own]) => `<section><h3>${g ? `<a href="#/posters/${g.id}">${K.esc(g.name)}</a> <span class="muted">${K.dates(g)}</span>` : 'Not for a program'}</h3><div class="posters">${own.map(card).join('')}</div></section>`).join('')
-      || '<p class="empty">No posters yet. Choose a template, change the words, colors and photos, then share it.</p>'}`);
+      || '<p class="empty">No posters yet. Make one from a template, or upload one you already have.</p>'}`);
   }
+  const upload = async (files, program) => {
+    const button = K.$('#new'), added = [];
+    button.disabled = true; button.setAttribute('aria-busy', 'true');
+    try {
+      for (const [i, file] of files.entries()) {
+        button.textContent = files.length > 1 ? `Uploading ${i + 1} of ${files.length}` : 'Uploading…';
+        const name = programs.find((g) => g.id === program)?.name || (/^(img|image|whatsapp|screenshot|photo|pxl|\d)/i.test(file.name) ? 'Poster' : file.name.replace(/\.\w+$/, ''));
+        added.push((await K.api('POST', '/posters', { name, program_id: program, ...await sendFinished(file) })).id);
+      }
+      K.toast(added.length > 1 ? `${added.length} posters uploaded` : 'Poster uploaded');
+    } catch (e) { K.toast(added.length ? `${added.length} of ${files.length} uploaded. ${e.message}` : e.message); }
+    // They may have gone to another screen while it was being sent.
+    if (current()) K.visitHash(added.length === 1 && files.length === 1 ? `#/poster/${added[0]}` : location.hash);
+  };
   const make = async (program) => {
-    const chosen = await pickTemplate('Choose a template', 'You can change everything on it, and switch template later.');
+    const chosen = await pickTemplate('New poster', 'Choose a template, or upload a poster made in another app.', null, true);
     if (!chosen) return;
-    const from = program || (programs.length ? (await pickProgram(programs, 'Its name, date, time and guests are put on the poster. You can change them.'))?.id : 0);
+    const files = Array.isArray(chosen) && chosen;
+    const from = program || (programs.length ? (await pickProgram(programs, files ? '' : 'Its name, date, time and guests are put on the poster. You can change them.'))?.id : 0);
     if (from === undefined) return;
+    if (files) return upload(files, from || null);
     try {
       const p = clean(starter(...chosen.split(':')));
       let name = TEMPLATES[p.template].kinds?.[p.kind] || TEMPLATES[p.template].name;
@@ -168,6 +226,44 @@ export async function list(kit, id, current) {
     } catch (e) { K.toast(e.message); }
   };
   K.$('#new').onclick = () => make(one?.id);
+}
+
+// ---------- a poster made in another app ----------
+
+function finished(id, saved, programs) {
+  const { $, esc, icon } = K, src = () => `/api/poster-images/${saved.data.upload.id}`;
+  const home = () => (saved.program_id && K.can.program(saved.program_id) ? `#/posters/${saved.program_id}` : '#/posters'), forName = () => programs.find((g) => g.id === saved.program_id)?.name;
+  K.frame(home() === '#/posters' ? 'posters' : 'programs', `<div class="finished"><div class="head"><a class="back" href="${home()}">${icon('back')}Posters</a><button class="btn square" id="more" aria-label="More">${icon('more')}</button>${navigator.canShare ? '<button class="btn" id="share">Share</button>' : ''}<button class="btn primary" id="get">Download</button></div>
+    <p class="small muted">${esc([saved.name, forName() !== saved.name && forName(), 'Uploaded'].filter(Boolean).join(' · '))}</p>
+    <img src="${src()}" alt="${esc(saved.name)}"></div>`);
+  const image = async () => {
+    const r = await fetch(src()).catch(() => null);
+    if (!r?.ok) throw new Error('The picture could not be loaded. Check your internet and try again.');
+    return asFile(await r.blob(), saved.name);
+  };
+  const busy = (button, fn) => async () => { button.disabled = true; try { await fn(); } catch (e) { K.toast(e.message); } button.disabled = false; };
+  $('#get').onclick = busy($('#get'), async () => saveFile(await image()));
+  if ($('#share')) $('#share').onclick = busy($('#share'), async () => { const f = await image(); if (navigator.canShare({ files: [f] })) await shareFile(f); else saveFile(f); });
+  // Only what was changed is sent on top of the newest copy, so nobody else's change is undone.
+  const save = async (change) => {
+    const now = await K.api('GET', `/posters/${id}`);
+    let thumb = change.thumb;
+    if (!thumb) { const r = await fetch(`/api/posters/${id}/thumb?v=${now.version}`), bytes = new Uint8Array(await r.arrayBuffer()); if (!r.ok) throw new Error('The poster could not be saved. Try again.'); thumb = btoa(Array.from(bytes, (b) => String.fromCharCode(b)).join('')); }
+    saved = await K.api('PUT', `/posters/${id}`, { name: now.name, program_id: now.program_id, data: now.data, images: [now.data.upload.id], version: now.version, ...change, thumb });
+    K.keep(`/posters/${id}`, saved);
+    if (location.hash === `#/poster/${id}`) finished(id, saved, programs);
+  };
+  $('#more').onclick = async () => {
+    const todo = await menuOf(saved.name, [['name', 'Rename'], ['program', 'Program', forName() || 'None'], ['replace', 'Replace the picture'], ['delete', 'Delete poster']]);
+    try {
+      if (todo === 'name') { const name = await askName(saved.name); if (name) await save({ name }); }
+      else if (todo === 'program') { const g = await pickProgram(programs); if (g) await save({ program_id: g.id || null }); }
+      else if (todo === 'replace') {
+        const file = await K.dialog(`${K.dialogHead('Replace the picture', 'For a corrected version. The name and program stay.')}<div class="line"><label class="btn primary wide">Choose a picture<input type="file" accept="image/*"></label></div>`, (d, close) => { d.querySelector('[type=file]').onchange = (e) => { if (e.target.files[0]) close(e.target.files[0]); }; });
+        if (file) { K.toast('Uploading…'); await save(await sendFinished(file)); K.toast('Picture replaced'); }
+      } else if (todo === 'delete' && await askDelete(saved.name)) { const to = home(); await K.api('DELETE', `/posters/${id}`); K.toast('Poster deleted'); K.visitHash(to); }
+    } catch (e) { K.toast(e.message); }
+  };
 }
 
 // ---------- the editor ----------
@@ -181,6 +277,7 @@ export async function editor(kit, id, current) {
   await flush();
   const { $, $$, esc, icon } = K, [saved, all] = await Promise.all([K.api('GET', `/posters/${id}`), K.api('GET', '/posters')]);
   if (!current()) return;
+  if (saved.data.upload) return finished(id, saved, all.programs);
   const DRAFT = `poster:${id}`, draft = K.recall(DRAFT, KEEP_DRAFT);
   let p = clean(draft?.data || saved.data), name = draft?.name || saved.name, program = draft && 'program' in draft ? draft.program : saved.program_id, version = draft?.version || saved.version, logos = all.logos;
   let tab = K.recall('poster-tab')?.tab || 'text', sel = null, hits = [], images = {}, styling = null;
@@ -439,11 +536,10 @@ export async function editor(kit, id, current) {
 
   // ----- the menu, and getting it out -----
   $('#more').onclick = async () => {
-    const todo = await K.dialog(`${K.dialogHead(name)}<div class="menu"><button data-do="name"><span class="grow">Rename</span>${icon('next')}</button><button data-do="program"><span class="grow">Program</span><span class="muted">${esc(forName() || 'None')}</span>${icon('next')}</button><button data-do="copy"><span class="grow">Make a copy</span>${icon('next')}</button><button data-do="delete"><span class="grow">Delete poster</span>${icon('next')}</button></div>`,
-      (d, close) => { d.querySelector('.menu').onclick = (e) => { const b = e.target.closest('[data-do]'); if (b) close(b.dataset.do); }; });
+    const todo = await menuOf(name, [['name', 'Rename'], ['program', 'Program', forName() || 'None'], ['copy', 'Make a copy'], ['delete', 'Delete poster']]);
     try {
       if (todo === 'name') {
-        const to = await K.dialog(`${K.dialogHead('Rename')}<form class="grid2"><label class="field wide">Name<input name="name" value="${esc(name)}" maxlength="200" required></label><p class="error wide" role="alert"></p><div class="actions wide"><button class="btn primary">Save</button></div></form>`, (d, close) => K.onSubmit(d.querySelector('form'), async (f) => close(f.name.trim())));
+        const to = await askName(name);
         if (to) { name = to; title(); touched(); }
       } else if (todo === 'program') {
         const g = await pickProgram(all.programs);
@@ -456,7 +552,7 @@ export async function editor(kit, id, current) {
         await flush(); await saving;
         const { id: copy } = await K.api('POST', '/posters', await bodyOf(p, `${name} (copy)`, program));
         K.toast('Copied. You are now changing the copy.'); K.visitHash(`#/poster/${copy}`);
-      } else if (todo === 'delete' && await K.confirmDialog(`Delete ${name}?`, 'The poster is removed for everyone. This cannot be undone.', 'Delete poster')) {
+      } else if (todo === 'delete' && await askDelete(name)) {
         clearTimeout(timer); waiting = null; await saving;
         await K.api('DELETE', `/posters/${id}`);
         K.remember(DRAFT, null); K.toast('Poster deleted'); K.visitHash(home());
@@ -480,9 +576,9 @@ export async function editor(kit, id, current) {
         await fontsFor(p); images = await pictures(p);
         const big = document.createElement('canvas');
         render(big, { ...p, size }, images);
-        const blob = await new Promise((r) => big.toBlob(r, `image/${type}`, .93));
+        const blob = await new Promise((r) => big.toBlob(r, `image/${type}`, .93)); // one the phone has no memory for comes back empty
         if (!blob) throw new Error('This phone could not make a picture that large. Try another size.');
-        return new File([blob], `${name.replace(/[\\/:*?"<>|]+/g, ' ').trim() || 'Poster'}.${type === 'jpeg' ? 'jpg' : 'png'}`, { type: blob.type });
+        return asFile(blob, name);
       };
       d.addEventListener('click', async (e) => {
         const b = e.target.closest('button'); if (!b) return;
@@ -492,8 +588,8 @@ export async function editor(kit, id, current) {
         error.textContent = ''; b.disabled = true; b.setAttribute('aria-busy', 'true');
         try {
           const f = await file();
-          if (b.dataset.out === 'share' && navigator.canShare({ files: [f] })) await navigator.share({ files: [f] }).catch((x) => { if (x.name !== 'AbortError') throw new Error('Sharing did not work here. Use Download instead.'); });
-          else { const a = document.createElement('a'); a.href = URL.createObjectURL(f); a.download = f.name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 60000); close(); K.toast('Poster downloaded'); }
+          if (b.dataset.out === 'share' && navigator.canShare({ files: [f] })) await shareFile(f);
+          else { close(); saveFile(f); }
         } catch (x) { error.textContent = x.message; }
         b.disabled = false; b.removeAttribute('aria-busy');
       });

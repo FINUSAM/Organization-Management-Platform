@@ -543,6 +543,8 @@ section.ask > div { display: grid; gap: .6rem; } section.ask p { display: flex; 
 .logos .add { height: 5rem; border: 1px dashed var(--grey); border-radius: .7rem; display: grid; place-content: center; justify-items: center; font-size: .9rem; position: relative; cursor: pointer; }
 :is(.line, .logos) label:has([type=file]) { position: relative; overflow: hidden; cursor: pointer; } :is(.line, .logos) [type=file] { position: absolute; inset: 0; opacity: 0; cursor: pointer; height: 100%; min-height: 0; padding: 0; }
 :is(.btn, .add)[aria-busy=true] { opacity: .5; }
+.line .btn.wide { flex: 1; justify-content: center; }
+.finished { display: grid; gap: .8rem; grid-template-columns: minmax(0, 1fr); } .finished .back { flex: 1; } .finished img { max-width: 100%; max-height: max(24rem, calc(100dvh - 13rem)); justify-self: center; border-radius: .35rem; box-shadow: 0 1px 10px rgb(0 0 0 / .18); }
 .getting { display: grid; grid-template-columns: 5.5rem minmax(0, 1fr); gap: 1rem; align-items: start; } .getting canvas { width: 100%; height: auto; border-radius: .3rem; box-shadow: 0 1px 8px rgb(0 0 0 / .2); } .getting > div { display: grid; gap: .5rem; grid-template-columns: minmax(0, 1fr); } .getting .chip { justify-content: space-between; flex: 1 1 100%; min-width: 0; padding-inline: .8rem; } .getting .chip b { font-size: .8rem; font-weight: 400; }
 .nav a { overflow: hidden; }
 @media (min-width: 1024px) {
