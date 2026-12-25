@@ -1266,10 +1266,12 @@ function pickPerson({ title, note, list, nobody }) {
     $('.pick', d).onclick = (e) => { const b = e.target.closest('button'); if (b) close({ id: b.dataset.id === 'none' ? null : Number(b.dataset.id) }); };
   });
 }
-const pickCaller = () => pickPerson({
-  title: 'Who will call?', note: 'They need a login to see their list in the app.', nobody: 'Nobody (clear)',
-  list: [...people].sort((a, b) => b.can_login - a.can_login || byTier(a, b)),
-});
+// Only those who can log in and open the program. A page saved before the server sent them has just the logins.
+const pickCaller = ({ callers }) => {
+  const list = people.filter((p) => (callers ? callers.includes(p.id) : p.can_login)).map((p) => ({ ...p, can_login: 0 })).sort(byTier);
+  return pickPerson({ title: 'Who will call?', nobody: 'Nobody (clear)', list,
+    note: list.length ? 'Only people who can log in and open this program are listed.' : `Nobody can call for this program yet. ${can.logins() ? 'Give someone a login under People, Logins.' : 'Ask an admin to give someone a login.'}` });
+};
 
 // ---------- follow-up: shared by the program page and a caller's list ----------
 
@@ -1554,7 +1556,7 @@ async function programScreen(id, current) {
     drawBulk();
   }
   async function chooseCaller(ids) {
-    const c = await pickCaller();
+    const c = await pickCaller(program);
     if (!c) return;
     try {
       await api('PUT', `/programs/${id}/entries`, { person_ids: ids, caller_id: c.id });

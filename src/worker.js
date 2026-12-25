@@ -1,6 +1,6 @@
 import { hashPassword, verifyPassword, sha256, sameSecret, randomToken } from './auth.js';
 import { normalizePhone } from './phone.js';
-import { HttpError, fail, ROLES, LEVELS, ACCESS, PICKED, USER, userFrom, inScope, inProgram, inGroup, seesAll, mayPeople, mayManage, editsSome, levelOf, allows, mayPlace, needProgram, findPlace } from './access.js';
+import { HttpError, fail, ROLES, LEVELS, ACCESS, PICKED, USER, userFrom, inScope, inProgram, inGroup, seesAll, mayPeople, mayManage, editsSome, levelOf, mayCall, allows, mayPlace, needProgram, findPlace } from './access.js';
 import { exampleArea, TEST_IDS } from './example.js';
 import { linkOf, look, readUrl } from './links.js';
 
@@ -601,12 +601,17 @@ route('DELETE', '/programs/:id', 'program.delete', async ({ db, ids }) => {
 
 route('GET', '/programs/:id', 'program.see', async ({ db, user, ids, program }) => {
   const shot = await snapshot(db, user, program);
-  return json({ ...(await findProgram(db, user, ids[0])), ...shot, names: await namesOf(db, user, shot.entries.flatMap((e) => [e.status !== 'new' && e.person_id, e.caller_id])) });
+  const callers = allows(program.level, 'record') ? (await callersFor(db, user, program)).map((p) => p.id) : [];
+  return json({ ...(await findProgram(db, user, ids[0])), ...shot, callers, names: await namesOf(db, user, shot.entries.flatMap((e) => [e.status !== 'new' && e.person_id, e.caller_id])) });
 });
 
 // Names on a program of people outside those they work with: a caller from elsewhere, or someone who has moved.
 const namesOf = async (db, user, ids) => (await db.prepare(`SELECT id, name, unit, type FROM people WHERE id IN (SELECT value FROM json_each(?)) AND NOT ${inScope(user)}`)
   .bind(JSON.stringify([...new Set(ids)].filter(Number.isInteger))).all()).results;
+
+// Who can be chosen to call for a program, among the people they work with.
+const callersFor = async (db, user, program) => (await db.prepare(`SELECT p.id, p.name, p.unit, p.can_login, p.is_admin, p.role, p.people_access, p.programs_access, p.posters, ${PICKED('p')}, p.area_id, a.is_test
+  FROM people p JOIN areas a ON a.id = p.area_id WHERE p.can_login = 1 AND ${inScope(user, 'p')}`).all()).results.filter((p) => mayCall(p, program));
 
 // Gives these people a caller; caller_id null unassigns.
 route('PUT', '/programs/:id/entries', 'program.record', async ({ db, user, body, ids, program }) => {
@@ -614,7 +619,7 @@ route('PUT', '/programs/:id/entries', 'program.record', async ({ db, user, body,
   if (!people.length) fail(400, 'Choose at least one person.');
   if (!('caller_id' in body)) fail(400, 'Nothing to change.');
   const caller = body.caller_id === null ? null : Number(body.caller_id);
-  if (caller !== null && !(await db.prepare(`SELECT 1 AS x FROM people WHERE id = ? AND ${inScope(user)}`).bind(caller).first())) fail(400, 'That caller is no longer in the register.');
+  if (caller !== null && !(await callersFor(db, user, program)).some((p) => p.id === caller)) fail(400, 'They cannot be the caller. Choose someone who can log in and open this program.');
   await db.prepare(
     `INSERT INTO entries (program_id, person_id, caller_id)
      SELECT ?1, p.id, ?2 FROM people p WHERE p.id IN (SELECT value FROM json_each(?3)) AND ${inProgram(user, program, 'p')}

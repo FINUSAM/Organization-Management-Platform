@@ -97,7 +97,8 @@ try {
   });
   await check('assigning in bulk keeps the existing statuses', async () => {
     const before = new Map((await admin('GET', '/programs/1')).data.entries.map((e) => [e.person_id, e.status]));
-    assert.equal((await admin('PUT', '/programs/1/entries', { person_ids: people.map((p) => p.id), caller_id: 33 })).status, 200);
+    assert.equal((await admin('PUT', '/programs/1/entries', { person_ids: people.map((p) => p.id), caller_id: 33 })).status, 400); // no login
+    assert.equal((await admin('PUT', '/programs/1/entries', { person_ids: people.map((p) => p.id), caller_id: (await admin('GET', '/me')).data.user.id })).status, 200);
     assert.equal((await admin('PUT', '/programs/1/entries', { person_ids: others, caller_id: C })).status, 200);
     const after = (await admin('GET', '/programs/1')).data.entries;
     assert.equal(after.length, 175); after.forEach((e) => assert.equal(e.status, before.get(e.person_id) ?? 'new'));
@@ -790,6 +791,27 @@ try {
     assert.ok((await admin('GET', '/programs')).data.every((g) => g.term_id === null));
     assert.equal((await admin('DELETE', `/areas/${area}`)).status, 200);
   });
+  await check('callers: only those who can log in and open the program can be chosen', async () => {
+    const area = (await admin('POST', '/areas', { name: 'Callers', is_test: true })).data.id; await admin('PUT', '/area', { area_id: area });
+    const reg = (await admin('GET', '/people')).data.people, at = (unit) => reg.filter((p) => p.unit === unit), progs = (await admin('GET', '/programs')).data, id = (name) => progs.find((g) => g.name === name).id;
+    const [meet, own, foreign] = [id('Area meet'), id('Study circle'), id('Sports evening')], [ua, um, near, idle] = at('Purathur'), [far, sees, picks, boss, runs] = at('Vettom');
+    const give = async (p, body) => assert.equal((await admin('PUT', `/people/${p.id}/access`, { can_login: true, password: 'call-pass-1', ...body })).status, 200);
+    const callers = async (g, who = admin) => (await who('GET', `/programs/${g}`)).data.callers.sort(), ids = (...list) => list.map((p) => p.id).sort();
+    assert.deepEqual(await callers(meet), []); // nobody logs in yet
+    await give(ua, { role: 'unit_admin' }); await give(um, { role: 'unit_manager' }); await give(near, { role: 'caller' }); await give(far, { role: 'caller' }); await give(boss, { role: 'area_admin' }); await give(runs, { role: 'area_manager' });
+    await give(sees, { role: 'custom', people_access: 'none', programs_access: 'read' }); await give(picks, { role: 'custom', people_access: 'read', programs_access: 'none', program_ids: [foreign] });
+    assert.deepEqual(await callers(meet), ids(ua, um, near, far, boss, runs, sees));
+    assert.deepEqual(await callers(own), ids(ua, um, near, boss, runs, sees));
+    assert.deepEqual(await callers(foreign), ids(boss, runs, sees, picks));
+    const set = (g, p, status) => ['PUT', `/programs/${g}/entries`, { person_ids: [ua.id], caller_id: p && p.id }, status];
+    await statusOf(admin, [set(meet, idle, 400), set(own, far, 400), set(own, picks, 400), set(own, near, 200), set(own, null, 200), set(meet, far, 200)]);
+    // A unit admin chooses among their own people; someone who only looks gets no list.
+    const unit = client(), looks = client(); await unit('POST', '/login', { phone: ua.phone, password: 'call-pass-1' }); await looks('POST', '/login', { phone: sees.phone, password: 'call-pass-1' });
+    assert.deepEqual(await callers(meet, unit), ids(ua, um, near)); await statusOf(unit, [set(meet, far, 400), set(meet, um, 200)]); assert.deepEqual(await callers(meet, looks), []);
+    // Without a login they are off the list, and whoever they were calling stays recorded.
+    await admin('PUT', `/people/${um.id}/access`, { can_login: false }); assert.ok(!(await callers(meet)).includes(um.id)); assert.equal((await admin('GET', `/programs/${meet}`)).data.entries.find((e) => e.person_id === ua.id).caller_id, um.id);
+    await admin('PUT', '/area', { area_id: home.id }); assert.equal((await admin('DELETE', `/areas/${area}`)).status, 200);
+  });
   await check('groups: a program for a group has only its people, and someone can be in several', async () => {
     const area = (await admin('POST', '/areas', { name: 'Groups', is_test: true })).data.id; await admin('PUT', '/area', { area_id: area });
     const reg = (await admin('GET', '/people')).data, ids = reg.people.map((p) => p.id), [boss, runner, uAdmin] = reg.people, of = (d, id) => d.groups.find((g) => g.id === id), groups = async (who = admin) => (await who('GET', '/people')).data.groups;
@@ -800,11 +822,12 @@ try {
     // Only its people are counted, listed and recorded for.
     const g = (await admin('POST', '/programs', { name: 'Secretariat meeting', group_id: G })).data, P = `/programs/${g.id}`, row = async (who = admin) => (await who('GET', '/programs')).data.find((x) => x.id === g.id);
     assert.deepEqual([g.place, g.group_name, (await row()).total, (await row()).counts.new], ['area', 'Secretariat', 3, 3]);
+    await admin('PUT', `/people/${ids[5]}/access`, { can_login: true, role: 'caller', password: 'group-pass-0' });
     await statusOf(admin, [['POST', `${P}/log`, { person_ids: [ids[4]], kind: 'attended' }, 200], ['POST', `${P}/log`, { person_ids: [ids[9]], kind: 'coming' }, 403], ['PUT', `${P}/entries`, { person_ids: ids, caller_id: ids[5] }, 200], ['DELETE', `/groups/${G}`, undefined, 400]]);
     assert.equal((await admin('GET', P)).data.entries.length, 3); assert.equal((await row()).assigned, 3);
     const asked = async (id) => (await admin('GET', `/people/${id}/history`)).data.some((x) => x.id === g.id); assert.deepEqual([await asked(ids[4]), await asked(ids[9])], [true, false]);
     // Someone who leaves is no longer asked, but what they did stays. Renaming keeps the people, other changes to the program keep the group.
-    await admin('PUT', `/people/${ids[5]}/access`, { can_login: true, role: 'caller', password: 'group-pass-0' }); const ring = client(); await ring('POST', '/login', { phone: reg.people[5].phone, password: 'group-pass-0' });
+    const ring = client(); await ring('POST', '/login', { phone: reg.people[5].phone, password: 'group-pass-0' });
     const calls = async () => (await ring('GET', '/my-calls')).data.rows.map((r) => r.id).sort(); assert.deepEqual(await calls(), [ids[4], ids[5], ids[6]].sort());
     await admin('PUT', `/groups/${G}`, { person_ids: [ids[5], ids[7]] }); assert.deepEqual(await calls(), [ids[4], ids[5]].sort());
     assert.deepEqual([(await row()).total, (await row()).counts.attended, (await row()).counts.new], [3, 1, 2]); assert.deepEqual([await asked(ids[4]), await asked(ids[6]), await asked(ids[7])], [true, false, true]);

@@ -85,6 +85,15 @@ export function levelOf(user, g) {
   if (role) return g.unit === null ? 'follow' : g.unit === user.unit ? 'write' : 'none';
   return user.program_ids.includes(g.id) ? 'write' : user.programs_access;
 }
+// Whether someone can be the caller for a program: they log in, and it is within their reach. Someone who only
+// follows up the people assigned to them has no programs of their own, so for them it is one for the whole area
+// or for their own unit. row is a person with their area's is_test.
+export function mayCall(row, g) {
+  if (!row.can_login) return false;
+  if (levelOf(userFrom(row), g) !== 'none') return true;
+  if (row.is_admin || row.role || row.programs_access !== 'none' || JSON.parse(row.program_ids).length) return false;
+  return g.area_id === null ? !row.is_test : g.area_id === row.area_id && (g.unit === null || g.unit === row.unit);
+}
 const ALLOWS = { see: ['see', 'follow', 'read', 'write'], read: ['read', 'write'], record: ['follow', 'write'], write: ['write'] };
 export const allows = (level, need) => ALLOWS[need].includes(level);
 export const mayPlace = (user, areaId, unit) => (areaId === null ? user.creates.all : unit === null ? user.creates.area : user.creates.units || (user.unit !== null && unit === user.unit));

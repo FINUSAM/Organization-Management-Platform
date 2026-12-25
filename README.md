@@ -77,6 +77,7 @@ Good to know:
 
 - Everyone who logs in can follow up the people assigned to them, whatever else they can do.
 - Someone responsible for a task sees it under My calls and can say how it stands, even if they cannot open the program.
+- Only people who can log in and open a program can be chosen as its callers. "Caller only" logins can be chosen for the area's programs and for those of their own unit.
 - Editing a program covers everything inside it: follow-up, callers, attendance, responsibilities, agenda, report and photos. The list of responsibilities belongs to the area, so a unit cannot change it.
 - Someone who works on a program but has no access to People sees names and units there, and phone numbers only if they can edit a program. Other details stay hidden.
 - Only someone who can give a person their login can change that person's phone number, or delete them.
