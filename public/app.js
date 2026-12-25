@@ -543,7 +543,7 @@ async function areasDialog() {
       $('[data-test]', d).hidden = list.some((a) => a.is_test);
       $('[data-make]', d).onclick = async (e) => {
         e.target.disabled = true;
-        try { draw(await api('POST', '/areas', { name: 'Test area', is_test: true })); toast('Test area added'); } catch (err) { toast(err.message); }
+        try { draw(await api('POST', '/areas', { name: 'Tirur (test)', is_test: true })); toast('Test area added'); } catch (err) { toast(err.message); }
         e.target.disabled = false;
       };
     },

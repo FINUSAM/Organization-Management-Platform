@@ -4,7 +4,7 @@
 // Made-up people have ids above this, apart from the real ones.
 export const TEST_IDS = 1000000;
 
-const UNITS = ['Hilltop', 'Lakeside', 'Market', 'Riverside'];
+const UNITS = ['Vettom', 'Thalakkad', 'Triprangode', 'Purathur'];
 const NAMES = ['Adil', 'Anas', 'Ashiq', 'Basil', 'Danish', 'Fadil', 'Farhan', 'Fayis', 'Hadi', 'Haris', 'Hisham', 'Ijas', 'Irfan', 'Jasim', 'Junaid', 'Kabir', 'Labeeb', 'Mazin', 'Midlaj', 'Munir',
   'Nabil', 'Nadir', 'Naseem', 'Nihal', 'Omar', 'Rafi', 'Raihan', 'Rashid', 'Rayan', 'Sabith', 'Safwan', 'Sahal', 'Shadin', 'Shahid', 'Shamil', 'Suhail', 'Swalih', 'Tariq', 'Yasin', 'Zayan'];
 const DAY = 864e5;
@@ -31,9 +31,9 @@ export function exampleArea(area, last, now) {
   add('programs', [
     { name: 'Family gathering', date: day(-20), ended_at: at(-19) },
     { name: 'Area meet', date: day(6), plan_note: 'Everyone in the area' },
-    { name: 'Study circle', date: day(3), unit: 'Riverside' },
-    { name: 'Sports evening', date: day(-9), unit: 'Market', ended_at: at(-8) },
-    { name: 'House visits', date: day(17), unit: 'Hilltop', planned: 1 },
+    { name: 'Study circle', date: day(3), unit: 'Purathur' },
+    { name: 'Sports evening', date: day(-9), unit: 'Triprangode', ended_at: at(-8) },
+    { name: 'House visits', date: day(17), unit: 'Vettom', planned: 1 },
     { name: 'Night camp', date: day(30), alt_date: day(31), planned: 1, plan_note: 'Settle the place first' },
     { name: 'Leaders planning meet', date: day(-2), planned: 1 },
     { name: 'Book fair', date: day(75).slice(0, 7), planned: 1 },
@@ -62,12 +62,12 @@ export function exampleArea(area, last, now) {
   agenda(running, [['10:00', 'Opening', people[1].name], ['10:20', 'Plans for the next months', null], ['11:30', 'Unit discussions', null]]);
 
   const unitOnly = (unit) => people.filter((p) => p.unit === unit);
-  const circle = program('Study circle'), riverside = unitOnly('Riverside');
-  record(circle, riverside.slice(0, 6).map((p, i) => [p, riverside[i % 2], ['coming', 'coming', 'message', 'call_missed', 'not_coming', 'coming'][i], -1, i * 11]));
-  agenda(circle, [['20:00', 'Reading', riverside[0].name], ['20:40', 'Discussion', null]]);
+  const circle = program('Study circle'), purathur = unitOnly('Purathur');
+  record(circle, purathur.slice(0, 6).map((p, i) => [p, purathur[i % 2], ['coming', 'coming', 'message', 'call_missed', 'not_coming', 'coming'][i], -1, i * 11]));
+  agenda(circle, [['20:00', 'Reading', purathur[0].name], ['20:40', 'Discussion', null]]);
 
-  const sports = program('Sports evening'), market = unitOnly('Market');
-  record(sports, market.slice(0, 7).map((p, i) => [p, market[0], i === 2 ? 'not_coming' : 'attended', -9, i]));
+  const sports = program('Sports evening'), triprangode = unitOnly('Triprangode');
+  record(sports, triprangode.slice(0, 7).map((p, i) => [p, triprangode[0], i === 2 ? 'not_coming' : 'attended', -9, i]));
 
   out.push(['INSERT INTO settings (key, value) VALUES (?, ?)', [`term:${area}`, JSON.stringify({ start: day(-120), end: day(610) })]]);
   return out;
