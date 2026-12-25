@@ -156,7 +156,7 @@ button.over { width: 100%; border: 0; border-top: 1px solid var(--line); backgro
 .callhead { display: flex; align-items: flex-end; justify-content: space-between; gap: 1rem; }
 .callhead .side { display: flex; gap: .9rem; flex: none; }
 .callhead .link { color: var(--muted); margin-bottom: -.6rem; }
-.export { min-height: 16rem; resize: none; line-height: 1.5; }
+.export { min-height: 16rem; resize: none; line-height: 1.5; } .export.short { min-height: 13rem; }
 .listhead #sort.on, .sortlink.on { color: var(--ink); font-weight: 650; }
 .sorter { display: inline-flex; align-items: center; gap: .15rem; min-height: 2.75rem; padding: 0; border: 0; background: none; white-space: nowrap; }
 .sorter:hover, .sorter[aria-pressed=true] { color: var(--ink); }

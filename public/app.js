@@ -109,7 +109,7 @@ const complete = (u) => (u.tag ? u : { ...u, tag: 'old', role: u.is_admin ? 'top
 const ROLES = {
   top: ['Top admin', 'Everything, in every area.'],
   area_admin: ['Area admin', 'Everything in the area and all its units: people, programs, logins and units.'],
-  area_manager: ['Area manager', 'Runs the area\'s programs. Sees everyone in the area and the programs of its units, but cannot change them.'],
+  area_manager: ['Area manager', 'Runs the programs of the area and all its units. Sees everyone in the area, but cannot change their details.'],
   unit_admin: ['Unit admin', 'Everything in their own unit: its people, its programs and its logins. Sees the area\'s programs and follows up their own people for them.'],
   unit_manager: ['Unit manager', 'Runs their own unit\'s programs. Sees the unit\'s people, but cannot change them. Follows up their own people for the area\'s programs.'],
   caller: ['Caller only', 'Only follows up the people assigned to them.'],
@@ -414,7 +414,7 @@ function download(name, headers, rows) {
 }
 
 // Opens a dialog; resolves when it closes. setup(dialog, close) wires it up.
-// kind 'side' is a full-height panel on desktop. Dialogs without a form also close on a tap outside.
+// kind 'side' is a full-height panel on desktop. Dialogs without a form, or anything else to lose, also close on a tap outside.
 function dialog(html, setup, kind = '') {
   return new Promise((resolve) => {
     const d = document.createElement('dialog');
@@ -434,7 +434,7 @@ function dialog(html, setup, kind = '') {
     };
     const close = (r) => { result = r; d.close(); finish(); };
     d.addEventListener('close', finish);
-    d.addEventListener('click', (e) => { if (e.target.closest('[data-close]') || (e.target === d && !$('form', d))) close(); });
+    d.addEventListener('click', (e) => { if (e.target.closest('[data-close]') || (e.target === d && !$('form, [data-keep]', d))) close(); });
     setup?.(d, close);
     d.showModal();
   });
@@ -1638,9 +1638,10 @@ function statusText(title, rows) {
   return [title, ...TEXT_ORDER.map((s) => [s, rows.filter((r) => r.status === s)]).filter(([, list]) => list.length)
     .map(([s, list]) => `${STATUS[s]}:\n${list.map(line).join('\n')}`)].join('\n\n');
 }
-function textDialog(text) {
-  return dialog(`${dialogHead('Export as text', navigator.share ? 'Copy it, or share it straight to a chat.' : 'Copy it and paste it into a chat.')}<textarea class="export" readonly aria-label="The list as text" rows="14">${esc(text)}</textarea>
-    <div class="step">${navigator.share ? '<button class="btn" data-share>Share</button>' : ''}<button class="btn primary" data-copy>Copy</button></div>`, (d) => {
+// to: the person it is for, who then gets a button that opens it in their chat.
+function textDialog(text, { title = 'Export as text', note = navigator.share ? 'Copy it, or share it straight to a chat.' : 'Copy it and paste it into a chat.', to } = {}) {
+  return dialog(`${dialogHead(title, note)}<textarea class="export${to ? ' short' : ''}"${to ? ' data-keep' : ''} readonly aria-label="${to ? 'The message' : 'The list as text'}" rows="${to ? 8 : 14}">${esc(text)}</textarea>
+    <div class="step">${to ? `<a class="btn" href="https://wa.me/${digits(to.phone)}?text=${encodeURIComponent(text)}" target="_blank" rel="noopener noreferrer" aria-label="Send to ${esc(to.name)} on WhatsApp">${icon('chat')}<span>WhatsApp</span></a>` : ''}${navigator.share ? '<button class="btn" data-share>Share</button>' : ''}<button class="btn primary" data-copy>Copy</button></div>`, (d) => {
     $('[data-copy]', d).onclick = async () => {
       const box = $('textarea', d);
       // The older way still works where the browser will not hand over the clipboard.
@@ -2135,9 +2136,9 @@ async function teamScreen(id, current) {
   };
   // One responsibility: who has it, with Call and WhatsApp, and a search to add more without leaving.
   const sheet = (r) => dialog(`${dialogHead(r.name, team.name)}
+    ${may ? `<div class="answers"><button class="btn" data-task aria-label="Add a task for ${esc(r.name)}">${icon('plus')}<span>Add a task</span></button><button class="btn" data-skip aria-label="${esc(r.name)} is not needed for this program">Not needed</button></div>` : ''}
     <section><h3 id="incharge"></h3><div id="in"></div></section>
-    ${may ? `<section><h3>Add people</h3><label class="search">${icon('search')}<input type="search" placeholder="Search name or phone" aria-label="Search name or phone"></label><div class="pick" id="out"></div></section>
-    <div class="menu"><button data-task><span class="grow">Add a task for this</span>${icon('plus')}</button><button data-skip><span class="grow">Not needed for this program</span></button></div>` : ''}`, (d, close) => {
+    ${may ? `<section><h3>Add people</h3><label class="search">${icon('search')}<input type="search" placeholder="Search name or phone" aria-label="Search name or phone"></label><div class="pick" id="out"></div></section>` : ''}`, (d, close) => {
     const input = $('input', d);
     const paint = () => {
       const who = holders(r.id), has = new Set(who.map((p) => p.id));
@@ -2470,9 +2471,17 @@ function wireLogin(d, p, done) {
     const row = await api('PUT', `/people/${p.id}/access`, { can_login: form.can_login.checked, role: form.role.value, password: form.password.value || undefined, ...(form.role.value === 'custom' && {
       people_access: form.people_access.value, programs_access: form.programs_access.value, posters: form.posters.checked, ...(listed && { program_ids: [...picked] }) }) });
     keepPerson(row);
-    toast(row.can_login ? `${row.name} can log in with ${row.phone}` : `${row.name} can no longer log in`);
+    const password = form.password.value;
     done();
+    if (row.can_login && row.id !== me.id) shareLogin(row, password);
+    else toast(row.can_login ? 'Saved' : `${row.name} can no longer log in`);
   });
+}
+
+// What someone needs to log in, to send to them. The password is known only at the moment it is set.
+function shareLogin(p, password) {
+  return textDialog(`Hi ${p.name}, here is your login.\n\nLink: ${location.origin}\nUsername: ${p.phone.replace(/^\+91(?=\d{10}$)/, '')}\nPassword: ${password || 'the one you already have'}${password ? '\n\nYou can change the password under Account.' : ''}`, {
+    title: 'Login saved', to: p, note: password ? `Send this to ${p.name}. The password is not shown again after you close this.` : 'Their password stays the same and cannot be shown. To send one, set a new password.' });
 }
 
 async function loginsScreen(_, current) {

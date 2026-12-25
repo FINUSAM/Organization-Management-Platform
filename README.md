@@ -9,7 +9,7 @@ It is built for phones first, with a larger layout on desktop, and runs on Cloud
 - **Areas and units** — one app for several areas, each with its own units, people and programs, and with leaders for each level. See [Access](#access).
 - **People** — one register of members with unit, type, tier, phone and notes. Search, filter, sort and export it.
 - **Groups** — name a group of people, such as a committee, and make a program for that group only. Someone can be in several groups.
-- **Logins and access** — members sign in with their phone number and a password. Each login gets a role, such as area admin or unit manager.
+- **Logins and access** — members sign in with their phone number and a password. Each login gets a role, such as area admin or unit manager. Saving one gives a message with the link, username and password, ready to send.
 - **Programs** — create a program for the whole area, one unit or one group, and everyone it is for is added to it automatically. A program goes from planned, to running, to ended.
 - **Schedule** — list what you plan to do, with a date (or two possible dates) and a note for each. When the day has passed the app asks what happened: done, date changed or not done. The original date and the reason are kept.
 - **Calendar** — a year view of past, current and planned programs. Plan one ahead on a day, or just in a month.
@@ -54,7 +54,7 @@ The app has three levels: the top level holds the **areas**, an area holds its *
 | --- | --- | --- | --- |
 | Top admin | Everyone, in every area | All | Gives any role, adds areas |
 | Area admin | Edit everyone in the area | Edit the area's and its units' | Gives any role in the area, adds units |
-| Area manager | View everyone in the area | Edit the area's, view its units' | No |
+| Area manager | View everyone in the area | Edit the area's and its units' | No |
 | Unit admin | Edit their unit | Edit their unit's | Gives roles in their unit |
 | Unit manager | View their unit | Edit their unit's | No |
 | Caller only | The people assigned to them | No | No |

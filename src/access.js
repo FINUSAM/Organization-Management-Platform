@@ -29,7 +29,7 @@ export const USER = `SELECT p.id, p.name, p.is_admin, p.role, p.people_access, p
 // What the person logged in may do, from their row. The app gets the same object, to know what to show.
 export function userFrom(row) {
   const role = row.is_admin ? 'top' : row.role, inUnit = !!role?.startsWith('unit_');
-  const all = role ? role !== 'area_manager' && !inUnit : row.programs_access === 'write', picked = role ? [] : JSON.parse(row.program_ids);
+  const all = role ? !inUnit : row.programs_access === 'write', picked = role ? [] : JSON.parse(row.program_ids);
   const area = { id: row.area_id, name: row.area_name, is_test: row.is_test };
   const user = {
     id: row.id, name: row.name, is_admin: row.is_admin, role, area,
@@ -40,7 +40,7 @@ export function userFrom(row) {
     program_ids: picked,
     posters: role || row.posters ? 1 : 0,
     // Where they may create and delete programs: for all areas, for the area, in any of its units.
-    creates: { all: role === 'top' && !area.is_test, area: all || role === 'area_manager', units: all },
+    creates: { all: role === 'top' && !area.is_test, area: all, units: all },
     // The roles they may give. 'custom' is choosing each level by hand.
     gives: role === 'top' ? [...(area.is_test ? [] : ['top']), ...ROLES, 'custom'] : role === 'area_admin' ? [...ROLES, 'custom'] : role === 'unit_admin' ? ['unit_admin', 'unit_manager'] : [],
     ...(row.areas && { areas: JSON.parse(row.areas) }),
@@ -80,8 +80,7 @@ export function levelOf(user, g) {
     return role === 'top' ? 'write' : role ? 'follow' : { none: 'none', read: 'see', write: 'follow' }[user.programs_access];
   }
   if (g.area_id !== user.area.id) return 'none';
-  if (role === 'top' || role === 'area_admin') return 'write';
-  if (role === 'area_manager') return g.unit === null ? 'write' : 'read';
+  if (role === 'top' || role === 'area_admin' || role === 'area_manager') return 'write';
   if (role) return g.unit === null ? 'follow' : g.unit === user.unit ? 'write' : 'none';
   return user.program_ids.includes(g.id) ? 'write' : user.programs_access;
 }
