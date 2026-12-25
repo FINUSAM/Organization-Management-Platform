@@ -580,3 +580,22 @@ img.post { width: auto; max-width: 100%; max-height: 62vh; } /* always the whole
 .looking { display: grid; place-items: center; height: 14rem; border-radius: .6rem; background: var(--soft); animation: looking 1.2s ease-in-out infinite alternate; }
 @keyframes looking { to { opacity: .55; } }
 @media (prefers-reduced-motion: reduce) { .looking { animation: none; } }
+
+/* Tasks: a box to tick, what it is and who has it, and the day to follow it up. */
+.task { display: flex; align-items: center; border-top: 1px solid var(--line); }
+.tickbox { border: 0; background: none; padding: .9rem .9rem .9rem 0; min-height: 3.4rem; display: grid; place-items: center; align-self: stretch; }
+.tickbox .icon { visibility: hidden; } .tickbox[aria-pressed=true] .icon { visibility: visible; }
+.tickbox:disabled { opacity: 1; cursor: default; }
+.task .open { flex: 1; min-width: 0; display: flex; align-items: center; gap: .75rem; border: 0; background: none; padding: .8rem 0; min-height: 3.9rem; text-align: left; }
+.task .grow { flex: 1; min-width: 0; display: grid; } .task small { color: var(--muted); font-size: .875rem; overflow-wrap: anywhere; } .task .name { overflow-wrap: anywhere; }
+.task .day { flex: none; max-width: 40%; text-align: right; font-size: .9rem; color: var(--muted); }
+.task .day.due, .big.due, .plan small.late { color: var(--red); font-weight: 600; }
+.task.done .name { font-weight: 400; color: var(--muted); }
+.big { font-size: 1.15rem; font-weight: 650; }
+.notasks { padding: .5rem 0 0; }
+.duties, .mytasks { display: grid; gap: .6rem; grid-template-columns: minmax(0, 1fr); } .duties .listhead { margin-bottom: 0; } .duties > h2, .duties .listhead h2, .mytasks h2 { color: var(--ink); font-size: 1.15rem; } .duties > h2 + .listhead { min-height: 1.5rem; }
+.duebar { display: flex; align-items: center; gap: .75rem; background: var(--soft); border-radius: .75rem; padding: .85rem 1rem; text-decoration: none; } .duebar .grow { flex: 1; } .duebar .icon { color: var(--muted); }
+.answers { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: .5rem; } .answers .btn { min-height: 3.4rem; }
+.notyet { align-items: end; } .notyet[hidden] { display: none; }
+.switch.four { grid-auto-columns: minmax(0, 1fr); } .switch.four a { padding: 0 .2rem; min-width: 0; }
+@media (min-width: 1024px) { .switch.four a { padding: 0 1.4rem; min-width: 8rem; } .task .open:hover .name { text-decoration: underline; text-underline-offset: .2em; } }

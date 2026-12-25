@@ -64,6 +64,7 @@ const ICONS = {
   plus: '<path d="M12 5v14M5 12h14"/>',
   down: '<path d="m6 9 6 6 6-6"/>',
   upload: '<path d="M12 15.5V4"/><path d="m7 8.5 5-5 5 5"/><path d="M4.5 15v4a1.5 1.5 0 0 0 1.5 1.5h12a1.5 1.5 0 0 0 1.5-1.5v-4"/>',
+  agenda: '<path d="M5 6h14M5 12h14M5 18h8"/>',
   link: '<path d="M10 14a4 4 0 0 0 5.7 0l3.1-3.1a4 4 0 0 0-5.7-5.7L12 6.300"/><path d="M14 10a4 4 0 0 0-5.700 0l-3.100 3.100a4 4 0 0 0 5.700 5.700L12 17.700"/>',
   up: '<path d="m6 15 6-6 6 6"/>',
   swap: '<path d="M7 4 3 8l4 4M3 8h14M17 12l4 4-4 4M21 16H7"/>',
@@ -195,7 +196,7 @@ function loggedOut() { offline.lock(); me = null; signIn(); }
 // this device, and the changes offline.js knows how to keep are queued and answered as the server would.
 // One-tap changes do not wait for the server: they are kept, shown at once, and sent straight after.
 // Anything typed into a form still waits, so a mistake in it is shown in the form.
-const AT_ONCE = ['log', 'undo', 'note', 'assign', 'team', 'needed', 'agenda-order'];
+const AT_ONCE = ['log', 'undo', 'note', 'assign', 'team', 'needed', 'agenda-order', 'task-mark'];
 const WAITED = 4000; // how long a change has to sit unsent before it is worth telling anyone
 let reader = null, changedElsewhere = false;
 async function api(method, path, body) {
@@ -205,7 +206,7 @@ async function api(method, path, body) {
   const kind = !get && me ? offline.kindOf(method, path) : null, id = kind && crypto.randomUUID();
   const keep = () => {
     // A kept entry carries the time it was made, so it lands in the right place in the history.
-    const out = kind && offline.queue(kind, method, path, kind.type === 'log' ? { ...body, at: offline.now() } : body, id);
+    const out = kind && offline.queue(kind, method, path, ['log', 'task-mark'].includes(kind.type) ? { ...body, at: offline.now() } : body, id);
     if (out) setTimeout(drawSync, WAITED + 500);
     return out;
   };
@@ -684,7 +685,7 @@ function wireTools(f, defs, changed) {
   return relabel;
 }
 
-const screens = { programs: programsScreen, schedule: scheduleScreen, calendar: calendarScreen, term: termScreen, program: programScreen, team: teamScreen, agenda: agendaScreen, report: reportScreen, calls: callsScreen, people: peopleScreen, groups: groupsScreen, logins: loginsScreen, overview: overviewScreen,
+const screens = { programs: programsScreen, schedule: scheduleScreen, tasks: tasksScreen, calendar: calendarScreen, term: termScreen, program: programScreen, team: teamScreen, agenda: agendaScreen, report: reportScreen, calls: callsScreen, people: peopleScreen, groups: groupsScreen, logins: loginsScreen, overview: overviewScreen,
   // Making posters needs a good deal of code, so it is only loaded by whoever opens it.
   posters: async (...a) => (await import('./posters.js')).list(kit, ...a), poster: async (...a) => (await import('./posters.js')).editor(kit, ...a) };
 const kit = { $, $$, esc, icon, api, frame: (...a) => frame(...a), dialog, dialogHead, confirmDialog, toast, onSubmit, visitHash: (to) => visitHash(to), remember, recall, dates, stageOf, STAGE_ORDER, keep: offline.save, placeLabel, programHead: (...a) => programHead(...a) };
@@ -802,7 +803,7 @@ function enter(user) {
 async function keepForOffline() {
   if (!me || !online) return;
   try {
-    await api('GET', '/my-calls');
+    await Promise.all([api('GET', '/my-calls'), api('GET', '/tasks')]);
     if (can.people() || can.somePrograms()) await api('GET', '/people');
     if (!can.somePrograms()) return;
     const programs = await api('GET', '/programs');
@@ -824,7 +825,7 @@ if ('serviceWorker' in navigator) {
 
 // ---------- programs ----------
 
-const programsSwitch = (on) => `<nav class="switch" aria-label="Programs">${[['programs', 'List'], ['schedule', 'Schedule'], ['calendar', 'Calendar']].map(([k, label]) => `<a href="#/${k}"${k === on ? ' aria-current="page"' : ''}>${label}</a>`).join('')}</nav>`;
+const programsSwitch = (on) => `<nav class="switch four" aria-label="Programs">${[['programs', 'List'], ['schedule', 'Schedule'], ['calendar', 'Calendar'], ['tasks', 'Tasks']].map(([k, label]) => `<a href="#/${k}"${k === on ? ' aria-current="page"' : ''}>${label}</a>`).join('')}</nav>`;
 // Soonest first. Ones with only a month come after the dated ones of that month, ones without a date last.
 const dateKey = (g) => (g.date ? g.date.padEnd(10, '~') : '~');
 const byDate = (a, b) => dateKey(a).localeCompare(dateKey(b)) || a.id - b.id;
@@ -840,8 +841,9 @@ const programLine = (g) => {
 };
 
 async function programsScreen(_, current) {
-  const [all, { terms }] = await Promise.all([api('GET', '/programs'), api('GET', '/terms'), loadPeople()]);
+  const [all, { terms }, { tasks }] = await Promise.all([api('GET', '/programs'), api('GET', '/terms'), api('GET', '/tasks'), loadPeople()]);
   if (!current()) return;
+  const waiting = tasks.filter(isTaskDue), late = waiting.filter(isLate).length;
   const places = placePicker(all, () => go()), programs = all.filter(places.has), term = openTerm(terms);
   const items = programs.filter((g) => stageOf(g) === 'running').map((g) => {
     const counts = Object.fromEntries(STATUS_ORDER.map((s) => [s, g.counts[s] || 0]));
@@ -855,7 +857,7 @@ async function programsScreen(_, current) {
   const over = lines(programs.filter((g) => g.ended_at && !isOld(g)));
   const ahead = programs.filter((g) => stageOf(g) === 'planned').sort(byDate).map((g) => programLine(g)).join('');
   const dropped = programs.filter((g) => stageOf(g) === 'dropped' && !isOld(g)).sort(byDate).map((g) => programLine(g)).join('');
-  frame('programs', `<div class="head"><h1>Programs</h1>${can.create() ? '<button class="btn primary" id="new">New program</button>' : ''}</div>${programsSwitch('programs')}${term?.ended_on ? termCard(terms, all) : ''}${places.html}
+  frame('programs', `<div class="head"><h1>Programs</h1>${can.create() ? '<button class="btn primary" id="new">New program</button>' : ''}</div>${programsSwitch('programs')}${waiting.length ? `<a class="duebar" href="#/tasks"><span class="grow"><b>${manyTasks(waiting.length)} to follow up</b>${late ? ` · ${late} late` : ' today'}</span>${icon('next')}</a>` : ''}${term?.ended_on ? termCard(terms, all) : ''}${places.html}
     ${items ? `<div class="programs">${items}</div>` : `<p class="empty">${over || ahead ? 'No program is running now.' : 'No programs yet.'}${can.create() ? ' Create one and everyone it is for is ready to be called.' : ''}</p>`}
     ${ahead ? `<section class="group"><h2>Planned</h2><div>${ahead}</div></section>` : ''}
     ${over ? `<section class="group"><h2>Ended</h2><div>${over}</div></section>` : ''}
@@ -931,9 +933,9 @@ async function planSheet(g) {
 }
 
 async function scheduleScreen(_, current) {
-  const [programs, { terms }] = await Promise.all([api('GET', '/programs'), api('GET', '/terms')]);
+  const [programs, { terms }, { tasks }] = await Promise.all([api('GET', '/programs'), api('GET', '/terms'), api('GET', '/tasks')]);
   if (!current()) return;
-  const term = openTerm(terms);
+  const term = openTerm(terms), nextTask = (g) => { const t = tasks.filter((x) => x.program_id === g.id && !x.done_at).sort(byDue)[0]; return t ? `<small class="${isTaskDue(t) ? 'late' : ''}">Next: ${esc(t.title)}, ${dueWords(t).toLowerCase() === 'no day set' ? 'no day set' : dueWords(t)}</small>` : ''; };
   const plans = can.create(), today = isoDay(new Date()), places = placePicker(programs, () => draw());
   let { show = 'all', every = false } = recall('schedule') || {};
   frame('programs', `<div class="head"><h1>Programs</h1>${plans ? '<button class="btn primary" id="new">Plan program</button>' : ''}</div>${programsSwitch('schedule')}${termCard(terms, programs)}${places.html}
@@ -951,7 +953,7 @@ async function scheduleScreen(_, current) {
     $('#plan').innerHTML = seen.length || (ask.length && show === 'all') ? `<ol class="plan">${seen.map((g) => {
       const stage = stageOf(g), soon = g.date?.length === 10 && stage === 'planned' && Math.round((Date.parse(g.date) - Date.parse(today)) / 864e5);
       return `<li><button data-id="${g.id}" class="${stage}"><span class="slot">${dates(g)}${g.moves.length ? `<small>was ${firstDates(g)}</small>` : soon === 0 ? '<small>Today</small>' : soon === 1 ? '<small>Tomorrow</small>' : soon > 1 && soon < 15 ? `<small>in ${soon} days</small>` : ''}</span>
-        <span class="what"><span class="name">${esc(g.name)}</span>${placeLabel(g) ? `<small>${esc(placeLabel(g))}</small>` : ''}${stage === 'dropped' && g.drop_reason ? `<small>${esc(g.drop_reason)}</small>` : g.plan_note ? `<small>${esc(g.plan_note)}</small>` : ''}</span>
+        <span class="what"><span class="name">${esc(g.name)}</span>${placeLabel(g) ? `<small>${esc(placeLabel(g))}</small>` : ''}${stage === 'dropped' && g.drop_reason ? `<small>${esc(g.drop_reason)}</small>` : g.plan_note ? `<small>${esc(g.plan_note)}</small>` : ''}${nextTask(g)}</span>
         <span class="state ${stage}${isOver(g) && stage !== 'ended' && stage !== 'dropped' ? ' ask' : ''}">${stage === 'ended' ? icon('check') : stage === 'dropped' ? icon('close') : ''}${outcome(g)}${g.moves.length ? '<small>Date changed</small>' : ''}</span></button></li>`;
     }).join('')}</ol>` : `<p class="empty">${show === 'all' ? `Nothing planned yet.${plans ? ' Add what you want to get done, with a date for each.' : ''}` : `Nothing under "${SHOWN[show]}".`}</p>`;
     if (term) $('#span').textContent = every ? 'Show only this term' : `Showing ${term.name}, and anything still open. Show everything`;
@@ -1647,6 +1649,184 @@ function textDialog(text) {
   });
 }
 
+// ---------- tasks ----------
+// What has to be done for a program, each with a day to follow it up and someone responsible.
+
+const manyTasks = (n) => `${n} ${n === 1 ? 'task' : 'tasks'}`;
+const daysTo = (day) => Math.round((Date.parse(day) - Date.parse(isoDay(new Date()))) / 864e5);
+const inDays = (n) => { const d = new Date(); d.setDate(d.getDate() + n); return isoDay(d); };
+const isTaskDue = (t) => !t.done_at && !!t.due && daysTo(t.due) <= 0, isLate = (t) => isTaskDue(t) && daysTo(t.due) < 0;
+const byDue = (a, b) => (a.due || '~').localeCompare(b.due || '~') || a.id - b.id;
+const fromProgram = (n) => (!n ? 'On the day of the program' : `${Math.abs(n) % 7 ? `${Math.abs(n)} ${Math.abs(n) === 1 ? 'day' : 'days'}` : `${Math.abs(n) / 7} ${Math.abs(n) === 7 ? 'week' : 'weeks'}`} ${n > 0 ? 'before' : 'after'} the program`);
+function dueWords(t) {
+  if (!t.due) return t.days_before == null ? 'No day set' : fromProgram(t.days_before);
+  const n = daysTo(t.due);
+  return n < 0 && !t.done_at ? `${-n} ${n === -1 ? 'day' : 'days'} late` : n === 0 ? 'Today' : n === 1 ? 'Tomorrow' : showDates(t.due);
+}
+const taskWho = (t) => [t.responsibility, t.who.map((p) => (p.id === me.id ? 'You' : p.name)).join(', ') || (t.responsibility ? 'nobody yet' : 'Nobody responsible yet')].filter(Boolean).join(' · ');
+const markTask = (t, kind, more = {}) => api('POST', `/programs/${t.program_id}/tasks/mark`, { task_id: t.id, kind, ...more });
+
+// Draws tasks into el and keeps them working: a tap on the box is "done", a tap on the rest opens it. Gives back the function that redraws them.
+// split puts headings over them by when they are due; program says which program each is for.
+function taskList(el, all, { program, split, add, changed, empty } = {}) {
+  const find = (id) => all().find((t) => t.id === id);
+  const row = (t) => `<div class="task${t.done_at ? ' done' : ''}" data-id="${t.id}"><button class="tickbox" data-tick aria-pressed="${!!t.done_at}" aria-label="${esc(t.title)}: done"${t.edits || t.mine ? '' : ' disabled'}><span class="box">${icon('check')}</span></button>
+      <button class="open" data-task><span class="grow"><span class="name">${esc(t.title)}</span>${program ? `<small>${esc(t.program)}</small>` : ''}<small>${esc(taskWho(t))}</small></span><span class="day${isTaskDue(t) ? ' due' : ''}">${t.done_at ? 'Done' : esc(dueWords(t))}</span></button></div>`;
+  const PARTS = [['Late', isLate], ['Today', (t) => isTaskDue(t)], ['Next 7 days', (t) => t.due && daysTo(t.due) <= 7], ['Later', (t) => t.due], ['No day yet', () => true]];
+  const draw = () => {
+    const list = [...all()].sort((a, b) => !!a.done_at - !!b.done_at || (a.done_at ? b.done_at.localeCompare(a.done_at) : byDue(a, b)));
+    if (!list.length) el.innerHTML = `<p class="muted notasks">${empty || `Nothing to do yet.${add ? ' Add a task, such as launching the poster, with the day to follow it up.' : ''}`}</p>`;
+    else if (!split) el.innerHTML = list.map(row).join('');
+    else {
+      const parts = Map.groupBy(list, (t) => (t.done_at ? 'Done' : PARTS.find(([, fits]) => fits(t))[0]));
+      el.innerHTML = [...PARTS.map(([k]) => k), 'Done'].filter((k) => parts.has(k)).map((k) => `<section class="group"><h2>${k}</h2><div>${parts.get(k).map(row).join('')}</div></section>`).join('');
+    }
+    changed?.();
+  };
+  const put = (id, r) => {
+    const t = find(id);
+    if (r?.deleted) { const list = all(), i = list.indexOf(t); if (i >= 0) list.splice(i, 1); }
+    else if (r?.task && t) Object.assign(t, r.task);
+    if (el.isConnected) draw();
+  };
+  const tick = async (t) => {
+    const done = !t.done_at;
+    put(t.id, await markTask(t, done ? 'done' : 'reopened'));
+    toast(done ? 'Done' : 'Opened again', 'Undo', async () => put(t.id, await markTask(t, done ? 'reopened' : 'done')));
+  };
+  el.onclick = async (e) => {
+    const id = Number(e.target.closest('[data-id]')?.dataset.id), t = id && find(id);
+    if (!t) return;
+    try {
+      if (e.target.closest('[data-tick]')) await tick(t);
+      else if (e.target.closest('[data-task]')) await taskSheet(t, (r) => put(id, r));
+    } catch (err) { toast(err.message); }
+  };
+  draw();
+  return draw;
+}
+
+const TASK_LOG = { done: ['check', 'Done', 'coming'], reopened: ['undo', 'Opened again', 'waiting'], later: ['clock', 'Not yet', 'later'], message: ['chat', 'Asked on WhatsApp', 'waiting'], call: ['phone', 'Called to ask', 'waiting'], note: ['agenda', 'Note', 'waiting'] };
+
+// One task: who to ask, with Call and WhatsApp, and the answer in one tap. put is told of every change.
+function taskSheet(task, put) {
+  let t = { ...task };
+  return dialog('', (d, close) => {
+    const sheet = $('.sheet', d), may = t.edits || t.mine;
+    const take = (r) => { t = { ...t, ...r.task }; put(r); render(); };
+    const send = async (kind, more) => take(await markTask(t, kind, more));
+    const render = () => {
+      const known = (p) => p.id !== me.id && can.phones() && people.find((x) => x.id === p.id);
+      const about = `${t.title} (${t.program})${t.due ? `, for ${showDates(t.due)}` : ''}. Is it done?`;
+      sheet.innerHTML = `${dialogHead(t.title, t.program)}
+        <div class="now"><p class="big${isTaskDue(t) ? ' due' : ''}">${t.done_at ? `Done${t.done_by ? ` by ${esc(t.done_by)}` : ''}` : esc(dueWords(t))}</p>${t.due && !t.done_at ? `<p class="muted small">Follow up on ${showDates(t.due)}${t.days_before != null ? `, ${fromProgram(t.days_before).replace(/^On/, 'on')}` : ''}</p>` : ''}${t.note ? `<p class="prose">${esc(t.note)}</p>` : ''}</div>
+        <section><h3>${t.responsibility ? `Responsible · ${esc(t.responsibility)}` : 'Responsible'}</h3>${t.who.map((p) => { const x = known(p); return `<div class="holder"><span class="who"><span class="name">${esc(p.name)}${p.id === me.id ? ' (you)' : ''}</span>${x ? `<small>${esc(x.unit)}</small>` : ''}</span>${x ? `<span class="reach">${contactButtons(x).replace(/(https:\/\/wa\.me\/\d+)/, `$1?text=${esc(encodeURIComponent(about))}`)}</span>` : ''}</div>`; }).join('') || '<p class="muted nobody">Nobody yet.</p>'}</section>
+        ${!may ? '' : t.done_at ? '<div class="answers"><button class="btn" data-mark="reopened">Open again</button></div>' : `<div class="answers"><button class="btn" data-later aria-expanded="false">Not yet</button><button class="btn primary" data-mark="done">${icon('check')}Done</button></div>
+        <form class="grid2 notyet" hidden><label class="field wide">Why, or what is left (optional)<input name="note" maxlength="500"></label>
+          <div class="wide"><h3>Follow up again when?</h3><div class="choices">${[['Tomorrow', 1], ['In 2 days', 2], ['In 3 days', 3], ['In a week', 7]].map(([label, n]) => `<button class="chip" type="button" data-due="${inDays(n)}">${label}</button>`).join('')}</div></div>
+          <label class="field">Or on<input name="due" type="date" min="${inDays(0)}"></label><div class="actions"><button class="btn primary">Save</button></div><p class="error wide" role="alert"></p></form>`}
+        <section><h3>So far</h3>${t.log.length ? `<ul class="log">${[...t.log].reverse().map((l) => `<li class="k-${TASK_LOG[l.kind][2]}">${icon(TASK_LOG[l.kind][0])}<div><b>${TASK_LOG[l.kind][1]}</b>${l.note ? `<p>${esc(l.note)}</p>` : ''}<small>${esc([l.to_due && `To follow up on ${showDates(l.to_due)}`, l.by_name, when(l.at)].filter(Boolean).join(' · '))}</small></div></li>`).join('')}</ul>` : '<p class="muted">Nothing yet.</p>'}</section>
+        ${t.edits ? `<div class="menu"><button data-edit><span class="grow">Edit task</span>${icon('next')}</button>${location.hash === `#/team/${t.program_id}` ? '' : `<button data-open><span class="grow">Open program</span>${icon('next')}</button>`}</div>` : ''}`;
+      const form = $('form', sheet);
+      if (form) onSubmit(form, async (f) => { if (!f.due) throw new Error('Choose a day.'); await send('later', { due: f.due, note: f.note }); });
+    };
+    sheet.addEventListener('click', async (e) => {
+      const link = e.target.closest('.reach a'), b = e.target.closest('[data-mark], [data-later], [data-due], [data-edit], [data-open]');
+      try {
+        // Asking them is a follow-up too, so it goes into the history by itself; again within a minute is the same one.
+        if (link) { const kind = link.protocol === 'tel:' ? 'call' : 'message'; if (may && !t.log.some((l) => l.kind === kind && Date.now() - Date.parse(l.at) < 60000)) await send(kind); return; }
+        if (!b) return;
+        if ('later' in b.dataset) { const form = $('.notyet', sheet); form.hidden = !form.hidden; b.setAttribute('aria-expanded', !form.hidden); if (!form.hidden) form.scrollIntoView({ block: 'nearest' }); }
+        else if (b.dataset.mark) { b.disabled = true; await send(b.dataset.mark); }
+        else if (b.dataset.due) await send('later', { due: b.dataset.due, note: $('[name=note]', sheet).value });
+        else if ('open' in b.dataset) { close(); visitHash(`#/team/${t.program_id}`); }
+        else { const r = await taskForm(t); if (r?.deleted) { put(r); close(); } else if (r) take(r); }
+      } catch (err) { toast(err.message); b && (b.disabled = false); }
+    });
+    render();
+  }, 'side');
+}
+
+// Adds or changes a task. start.program is the program it is for; without one, that is asked first.
+async function taskForm(t, start = {}) {
+  let programs = null, P = t ? { id: t.program_id, name: t.program } : start.program, team = null;
+  try {
+    if (!P) {
+      programs = (await api('GET', '/programs')).filter((g) => edits(g) && stageOf(g) !== 'dropped').sort((a, b) => STAGE_ORDER[stageOf(a)] - STAGE_ORDER[stageOf(b)] || byDate(a, b));
+      if (!programs.length) return void toast('Add a program first.');
+    }
+    [team] = await Promise.all([P && api('GET', `/programs/${P.id}/team`), people.length ? null : loadPeople()]);
+  } catch (e) { return void toast(e.message); }
+  // Who is responsible, as "r" and a responsibility, or "p" and a person.
+  let who = t?.person_id ? `p${t.person_id}` : t?.responsibility_id || start.responsibility_id ? `r${t?.responsibility_id || start.responsibility_id}` : '', person = t?.person_id ? t.who[0] : null;
+  const DAYS = [0, 1, 2, 3, 4, 5, 7, 14, 21, 30, -1, -3, -7], rel = t?.days_before ?? null, days = rel === null || DAYS.includes(rel) ? DAYS : [rel, ...DAYS];
+  // Until the program is chosen there is nobody to choose from.
+  const NONE = { roles: [], names: [], responsibilities: [], skipped: [] };
+  team ||= NONE;
+  const holders = (id) => team.roles.filter((x) => x.responsibility_id === id).map((x) => [...people, ...(team.names || [])].find((p) => p.id === x.person_id)?.name).filter(Boolean).join(', ');
+  const whom = () => team === NONE ? '<option value="">Choose the program first</option>' : `<option value="">Nobody yet</option><optgroup label="Whoever is in charge of">${options(team.responsibilities.filter((r) => !team.skipped.includes(r.id) || who === `r${r.id}`).map((r) => [`r${r.id}`, `${r.name} (${holders(r.id) || 'nobody yet'})`]), who)}</optgroup>
+    <optgroup label="One person">${options([...(person ? [[`p${person.id}`, person.name]] : []), ['pick', person ? 'Someone else…' : 'Choose a person…']], who)}</optgroup>`;
+  return dialog(`${dialogHead(t ? 'Edit task' : 'Add task', programs ? '' : P.name)}<form class="grid2">
+    ${programs ? `<label class="field wide">Program<select name="program" required>${options(programs.map((g) => [String(g.id), `${g.name}${g.date ? `, ${dates(g)}` : ''}`]), undefined, 'Choose a program')}</select></label>` : ''}
+    <label class="field wide">What has to be done<input name="title" value="${esc(t?.title)}" maxlength="200" placeholder="Such as: Launch the poster" required></label>
+    <label class="field wide">Who is responsible?<select name="who"></select></label>
+    <label class="field">Follow up<select name="when">${options([['date', 'On a date'], ...days.map((n) => [String(n), fromProgram(n)]), ['none', 'No day yet']], rel !== null ? String(rel) : t && !t.due ? 'none' : 'date')}</select></label>
+    <label class="field" data-date>Date<input name="due" type="date" value="${esc(rel === null ? t?.due : '')}"></label><p class="muted small wide" data-says></p>
+    <label class="field wide">Note (optional)<input name="note" value="${esc(t?.note)}" maxlength="500"></label>
+    <p class="error wide" role="alert"></p><div class="actions wide">${t ? '<button class="btn danger" type="button" data-delete>Delete</button>' : ''}<button class="btn primary">Save</button></div></form>`, (d, close) => {
+    const form = $('form', d);
+    const says = () => {
+      const n = form.when.value; $('[data-date]', d).hidden = n !== 'date'; form.when.parentElement.classList.toggle('wide', n !== 'date');
+      const day = !['date', 'none'].includes(n) && team.date?.length === 10 && new Date(`${team.date}T00:00:00`);
+      if (day) day.setDate(day.getDate() - Number(n));
+      $('[data-says]', d).textContent = day ? `That is ${showDates(isoDay(day))}. It moves along if the program moves.` : ['date', 'none'].includes(n) ? '' : 'The day is worked out from the program\'s date.';
+      $('[data-says]', d).hidden = !$('[data-says]', d).textContent;
+    };
+    const fill = () => { form.who.innerHTML = whom(); form.who.value = who; says(); };
+    form.when.onchange = says;
+    form.who.onchange = async () => {
+      if (form.who.value !== 'pick') { who = form.who.value; return; }
+      form.who.value = who;
+      const picked = await pickPerson({ title: 'Who is responsible?', list: people.filter((p) => team.place !== 'unit' || p.unit === team.unit).sort(byTier) });
+      if (picked) { person = people.find((p) => p.id === picked.id); who = `p${person.id}`; fill(); }
+    };
+    if (programs) form.program.onchange = async () => {
+      if (!form.program.value) { P = null; team = NONE; who = ''; return fill(); }
+      try { team = await api('GET', `/programs/${form.program.value}/team`); P = programs.find((g) => g.id === team.id); fill(); } catch (e) { form.program.value = String(P?.id || ''); toast(e.message); }
+    };
+    fill();
+    onSubmit(form, async (f) => {
+      if (f.when === 'date' && !f.due) throw new Error('Choose the date, or "No day yet".');
+      const body = { title: f.title, note: f.note, responsibility_id: who[0] === 'r' ? Number(who.slice(1)) : null, person_id: who[0] === 'p' ? Number(who.slice(1)) : null, due: f.when === 'date' ? f.due : null, days_before: ['date', 'none'].includes(f.when) ? null : Number(f.when) };
+      close(await api(t ? 'PUT' : 'POST', `/programs/${P.id}/tasks${t ? `/${t.id}` : ''}`, body));
+    });
+    if (t) $('[data-delete]', d).onclick = async () => {
+      if (!(await confirmDialog('Delete this task?', `${t.title}. What was recorded about it goes too.`, 'Delete task'))) return;
+      try { await api('DELETE', `/programs/${P.id}/tasks/${t.id}`); close({ deleted: true }); } catch (e) { $('.error', d).textContent = e.message; }
+    };
+  });
+}
+
+// Every task of every program, by when it has to be followed up.
+async function tasksScreen(_, current) {
+  const [{ tasks }] = await Promise.all([api('GET', '/tasks'), loadPeople()]);
+  if (!current()) return;
+  const makes = can.create() || me.programs_access === 'write' || me.program_ids.length > 0;
+  const SHOW = { open: ['To do', (t) => !t.done_at], due: ['Due now', isTaskDue], mine: ['Mine', (t) => t.mine && !t.done_at], nobody: ['Nobody responsible', (t) => !t.done_at && !t.who.length], done: ['Done', (t) => !!t.done_at] };
+  let show = recall('tasks')?.show;
+  if (!(show in SHOW)) show = 'open';
+  // The list being shown keeps what was just ticked in it, so Undo and a second look are possible until it is chosen again.
+  let seen = tasks.filter(SHOW[show][1]);
+  frame('programs', `<div class="head"><h1>Programs</h1>${makes ? '<button class="btn primary" id="add">Add task</button>' : ''}</div>${programsSwitch('tasks')}
+    <div class="chips" id="shown" role="group" aria-label="Show"></div><div class="listhead"><span></span><span class="side"><button class="link" id="text">Export</button></span></div><div id="tasks"></div>`);
+  const chips = () => { $('#shown').innerHTML = Object.entries(SHOW).map(([k, [label, fits]]) => `<button class="chip" data-show="${k}" aria-pressed="${k === show}">${label} <b>${tasks.filter(fits).length}</b></button>`).join(''); $('#text').hidden = !seen.length; };
+  const draw = taskList($('#tasks'), () => seen, { program: true, split: true, changed: chips, empty: 'Nothing here.' });
+  if (!tasks.length) $('#tasks').innerHTML = `<div class="empty"><p>No tasks yet.</p>${makes ? '<p class="small">Add what has to be done for a program, who is responsible, and the day to follow it up. Such as launching its poster 4 days before.</p>' : ''}</div>`;
+  $('#shown').onclick = (e) => { const b = e.target.closest('[data-show]'); if (!b) return; show = b.dataset.show; remember('tasks', { show }); seen = tasks.filter(SHOW[show][1]); draw(); };
+  $('#text').onclick = () => textDialog(['Tasks', ...[...Map.groupBy([...seen].sort(byDue), (t) => t.program)].map(([name, list]) => `\n${name}\n${list.map((t) => `- ${t.title}: ${taskWho(t).replace(/\bYou\b/, me.name)}, ${t.done_at ? 'done' : t.due ? showDates(t.due) : dueWords(t).toLowerCase()}`).join('\n')}`)].join('\n'));
+  if (makes) $('#add').onclick = async () => { const r = await taskForm(); if (!r?.task || !current()) return; tasks.push(r.task); seen = tasks.filter(SHOW[show][1]); draw(); };
+}
+
 // ---------- a program's agenda ----------
 
 const timeText = (t) => (t ? clock(new Date(`2000-01-01T${t}:00`)) : '');
@@ -1925,9 +2105,14 @@ async function teamScreen(id, current) {
   // Whom it can be given to: the people the program is for.
   const pool = () => people.filter(isFor(team));
   let roles = team.roles, skipped = new Set(team.skipped);
-  frame('programs', `${programHead(team, 'team')}
-    <div class="listhead"><span id="filled"></span><span class="side"><button class="link" id="text">Export</button>${lists ? '<button class="link" id="manage">Edit list</button>' : ''}</span></div>
-    <div class="dutylist" id="team"></div>`);
+  const tasks = team.tasks || [];
+  frame('programs', `${programHead(team, 'team', may ? '<button class="btn primary" id="addtask">Add task</button>' : '')}
+    <section class="duties"><div class="listhead"><h2>Tasks</h2><span id="doneof"></span></div><div id="tasks"></div></section>
+    <section class="duties"><h2>Who does what</h2><div class="listhead"><span id="filled"></span><span class="side"><button class="link" id="text">Export</button>${lists ? '<button class="link" id="manage">Edit list</button>' : ''}</span></div>
+    <div class="dutylist" id="team"></div></section>`);
+  const drawTasks = taskList($('#tasks'), () => tasks, { add: may, changed: () => { const n = tasks.filter((t) => t.done_at).length; $('#doneof').textContent = tasks.length ? `${n} of ${tasks.length} done` : ''; } });
+  const addTask = async (start) => { const r = await taskForm(null, { program: team, ...start }); if (r?.task) { tasks.push(r.task); drawTasks(); return true; } };
+  if (may) $('#addtask').onclick = () => addTask();
   const holders = (rid) => roles.filter((x) => x.responsibility_id === rid).map((x) => [...people, ...names].find((p) => p.id === x.person_id)).filter(Boolean).sort((a, b) => a.name.localeCompare(b.name));
   const draw = () => {
     const needed = duties.filter((r) => !skipped.has(r.id)), off = duties.filter((r) => skipped.has(r.id));
@@ -1941,7 +2126,7 @@ async function teamScreen(id, current) {
       || '<div class="empty"><p>No responsibilities in the list yet.</p>' + (lists ? '<p><button class="btn" data-manage>Add some</button></p>' : '') + '</div>';
   };
   const set = async (rid, pid, on) => {
-    try { roles = (await api('PUT', `/programs/${id}/team`, { responsibility_id: rid, person_id: pid, on })).roles; draw(); return true; } catch (e) { toast(e.message); }
+    try { roles = (await api('PUT', `/programs/${id}/team`, { responsibility_id: rid, person_id: pid, on })).roles; for (const t of tasks) if (t.responsibility_id === rid) { t.who = holders(rid).map(({ id, name }) => ({ id, name })); t.mine = t.who.some((p) => p.id === me.id); } draw(); drawTasks(); return true; } catch (e) { toast(e.message); }
   };
   const need = async (rid, needed) => {
     try { skipped = new Set((await api('PUT', `/programs/${id}/needed`, { responsibility_id: rid, needed })).skipped); draw(); return true; } catch (e) { toast(e.message); }
@@ -1950,7 +2135,7 @@ async function teamScreen(id, current) {
   const sheet = (r) => dialog(`${dialogHead(r.name, team.name)}
     <section><h3 id="incharge"></h3><div id="in"></div></section>
     ${may ? `<section><h3>Add people</h3><label class="search">${icon('search')}<input type="search" placeholder="Search name or phone" aria-label="Search name or phone"></label><div class="pick" id="out"></div></section>
-    <div class="menu"><button data-skip><span class="grow">Not needed for this program</span></button></div>` : ''}`, (d, close) => {
+    <div class="menu"><button data-task><span class="grow">Add a task for this</span>${icon('plus')}</button><button data-skip><span class="grow">Not needed for this program</span></button></div>` : ''}`, (d, close) => {
     const input = $('input', d);
     const paint = () => {
       const who = holders(r.id), has = new Set(who.map((p) => p.id));
@@ -1971,6 +2156,7 @@ async function teamScreen(id, current) {
       const p = [...people, ...names].find((x) => x.id === Number(e.target.closest('.holder').dataset.p));
       if (await set(r.id, p.id, false)) { paint(); toast(`${p.name} removed`, 'Undo', async () => { await set(r.id, p.id, true); if (d.isConnected) paint(); }); }
     };
+    $('[data-task]', d).onclick = () => { close(); addTask({ responsibility_id: r.id }); };
     $('[data-skip]', d).onclick = async () => { if (await need(r.id, false)) { close(); toast(`${r.name} is not needed for this program`, 'Undo', () => need(r.id, true)); } };
   }, 'side');
   const manage = async () => { await responsibilitiesDialog(); if (current()) go(); };
@@ -1987,12 +2173,14 @@ async function teamScreen(id, current) {
 }
 
 async function callsScreen(_, current) {
-  const { rows, events: all } = await api('GET', '/my-calls');
+  const [{ rows, events: all }, { tasks }] = await Promise.all([api('GET', '/my-calls'), api('GET', '/tasks')]);
   if (!current()) return;
+  const own = tasks.filter((t) => t.mine && !t.done_at);
   const groups = Map.groupBy(rows, (r) => r.program_id);
-  frame('calls', `<div class="head"><h1>My calls</h1></div>${[...groups].map(([pid, list]) => `<section data-program="${pid}"><div class="callhead"><div><h2>${esc(list[0].program)}</h2>
+  frame('calls', `<div class="head"><h1>My calls</h1></div>${own.length ? '<section class="mytasks"><h2>My tasks</h2><div id="mine"></div></section>' : ''}${[...groups].map(([pid, list]) => `<section data-program="${pid}"><div class="callhead"><div><h2>${esc(list[0].program)}</h2>
     <p class="muted">${showDate(list[0].date)} · <span data-left></span></p></div><span class="side"><button class="link sortlink" data-sorting>Sort</button><button class="link" data-text>Export</button></span></div><div data-bar></div><div class="chips" role="group" aria-label="Filter by status"></div><div class="list"></div></section>`).join('')
-    || '<p class="empty">Nobody is assigned to you yet. When you are given people to call, they show up here.</p>'}`);
+    || (own.length ? '' : '<p class="empty">Nobody is assigned to you yet. When you are given people to call, they show up here.</p>')}`);
+  if (own.length) taskList($('#mine'), () => own, { program: true });
   for (const [pid, list] of groups) {
     const section = $(`[data-program="${pid}"]`), byId = new Map(list.map((r) => [r.id, r])), events = new Map(list.map((r) => [r.id, []]));
     for (const v of all) if (v.program_id === pid) events.get(v.person_id)?.push(v);

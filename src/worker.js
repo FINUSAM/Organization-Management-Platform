@@ -98,6 +98,11 @@ function readDates(body) {
   if (alt && !date) fail(400, 'Choose the first date too.');
   return !alt || alt === date ? [date, null] : [date, alt].sort();
 }
+// When something happened, as the device recorded it. Anything odd (the future, long ago) counts as now.
+function whenOf(body) {
+  const said = Date.parse(body.at);
+  return stamp(said > Date.now() - 30 * 864e5 && said < Date.now() + 3e5 ? said : Date.now());
+}
 const programName = (body) => text(body.name) || fail(400, 'Enter a program name.');
 
 // ---------- sessions ----------
@@ -367,6 +372,7 @@ route('PUT', '/people/:id/area', 'top', async ({ db, user, body, ids }) => {
     db.prepare("UPDATE people SET area_id = ?, unit = ?, role = NULL, people_access = 'none', programs_access = 'none', posters = 0 WHERE id = ?").bind(to.id, unit, person.id),
     db.prepare('DELETE FROM program_editors WHERE person_id = ?').bind(person.id),
     db.prepare('DELETE FROM people_group_members WHERE person_id = ?').bind(person.id),
+    db.prepare('UPDATE tasks SET person_id = NULL WHERE person_id = ? AND done_at IS NULL').bind(person.id),
     db.prepare('UPDATE entries SET caller_id = NULL WHERE caller_id = ? AND program_id IN (SELECT id FROM programs WHERE ended_at IS NULL)').bind(person.id),
   ]);
   return json({ ok: true });
@@ -1034,7 +1040,7 @@ const skipped = async (db, user, programId) =>
 
 route('GET', '/programs/:id/team', 'program.read', async ({ db, user, ids }) => {
   const has = await roles(db, user, ids[0]);
-  return json({ ...(await findProgram(db, user, ids[0])), responsibilities: await responsibilities(db, user), roles: has, skipped: await skipped(db, user, ids[0]), names: await namesOf(db, user, has.map((r) => r.person_id)) });
+  return json({ ...(await findProgram(db, user, ids[0])), responsibilities: await responsibilities(db, user), roles: has, skipped: await skipped(db, user, ids[0]), tasks: await listTasks(db, user, ids[0]), names: await namesOf(db, user, has.map((r) => r.person_id)) });
 });
 
 // on true gives the person the responsibility in this program, false takes it away.
@@ -1059,6 +1065,75 @@ route('PUT', '/programs/:id/needed', 'program.write', async ({ db, user, body, i
     : 'INSERT OR IGNORE INTO program_skips (program_id, responsibility_id) VALUES (?, ?)'
   ).bind(ids[0], body.responsibility_id).run();
   return json({ skipped: await skipped(db, user, ids[0]) });
+});
+
+// ----- tasks -----
+// Seen by whoever sees inside the program, and by those responsible, who may see nothing else of it.
+
+const TASK_KINDS = ['done', 'reopened', 'later', 'message', 'call', 'note'];
+const addDays = (day, n) => new Date(Date.parse(day) + n * 864e5).toISOString().slice(0, 10);
+
+// Those of one program, or everything still of use: left out are tasks of programs that will not happen, and done ones of programs that are over.
+async function listTasks(db, user, programId = null) {
+  const from = 'FROM tasks t JOIN programs g ON g.id = t.program_id', where = `(g.area_id = ?1 OR g.area_id IS NULL) AND ${programId === null ? '?2 IS NULL AND g.dropped_at IS NULL AND (t.done_at IS NULL OR g.ended_at IS NULL)' : 't.program_id = ?2'}`;
+  const [tasks, holders, log] = await db.batch([
+    db.prepare(`SELECT t.id, t.program_id, g.name AS program, g.date, g.area_id, g.unit, t.title, t.note, t.responsibility_id, r.name AS responsibility, t.person_id, p.name AS person, t.due, t.days_before, t.done_at, b.name AS done_by
+      ${from} LEFT JOIN responsibilities r ON r.id = t.responsibility_id LEFT JOIN people p ON p.id = t.person_id LEFT JOIN people b ON b.id = t.done_by WHERE ${where} ORDER BY t.id`),
+    db.prepare(`SELECT t.id AS task_id, p.id, p.name ${from} JOIN program_roles x ON x.program_id = t.program_id AND x.responsibility_id = t.responsibility_id JOIN people p ON p.id = x.person_id WHERE t.person_id IS NULL AND ${where} ORDER BY p.name`),
+    db.prepare(`SELECT l.id, l.task_id, l.kind, l.note, l.to_due, l.at, b.name AS by_name ${from} JOIN task_log l ON l.task_id = t.id LEFT JOIN people b ON b.id = l.by_id WHERE ${where} ORDER BY l.at, l.id`),
+  ].map((q) => q.bind(user.area.id, programId)));
+  const held = Map.groupBy(holders.results, (h) => h.task_id), lines = Map.groupBy(log.results, (l) => l.task_id);
+  return tasks.results.flatMap(({ area_id, unit, date, person, ...t }) => {
+    const level = levelOf(user, { id: t.program_id, area_id, unit });
+    const who = t.person_id ? [{ id: t.person_id, name: person }] : (held.get(t.id) || []).map(({ id, name }) => ({ id, name })), mine = who.some((p) => p.id === user.id);
+    if (!mine && !allows(level, 'read')) return [];
+    const due = t.days_before === null ? t.due : date?.length === 10 ? addDays(date, -t.days_before) : null;
+    return [{ ...t, due, who, mine, edits: allows(level, 'write'), log: (lines.get(t.id) || []).map(({ task_id, ...l }) => l) }];
+  });
+}
+const findTask = async (db, user, programId, id) => (await listTasks(db, user, programId)).find((t) => t.id === Number(id)) || fail(404, 'That task is no longer there.');
+
+// As [title, note, responsibility_id, person_id, due, days_before]. With a person, the responsibility does not count.
+async function readTask(db, user, body) {
+  const title = text(body.title) || fail(400, 'Enter what has to be done.'), person = Number(body.person_id) || null, duty = person ? null : Number(body.responsibility_id) || null;
+  if (person && !(await db.prepare(`SELECT 1 AS x FROM people WHERE id = ? AND ${inScope(user)}`).bind(person).first())) fail(400, 'That person is no longer in the register.');
+  if (duty && !(await db.prepare('SELECT 1 AS x FROM responsibilities WHERE id = ? AND area_id = ?').bind(duty, user.area.id).first())) fail(400, 'That responsibility no longer exists.');
+  const before = body.days_before ?? null;
+  if (before !== null && !(Number.isInteger(before) && Math.abs(before) <= 365)) fail(400, 'Choose when to follow it up.');
+  return [title, text(body.note, 500), duty, person, before === null && text(body.due) ? readDay(body.due, 'the day') : null, before];
+}
+
+route('GET', '/tasks', 'user', async ({ db, user }) => json({ tasks: await listTasks(db, user) }));
+
+route('POST', '/programs/:id/tasks', 'program.write', async ({ db, user, body, ids }) => {
+  const { id } = await db.prepare('INSERT INTO tasks (program_id, title, note, responsibility_id, person_id, due, days_before) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id').bind(ids[0], ...(await readTask(db, user, body))).first();
+  return json({ task: await findTask(db, user, ids[0], id) }, 201);
+});
+
+route('PUT', '/programs/:id/tasks/:task', 'program.write', async ({ db, user, body, ids }) => {
+  const task = await findTask(db, user, ids[0], ids[1]);
+  await db.prepare('UPDATE tasks SET title = ?, note = ?, responsibility_id = ?, person_id = ?, due = ?, days_before = ? WHERE id = ?').bind(...(await readTask(db, user, body)), task.id).run();
+  return json({ task: await findTask(db, user, ids[0], task.id) });
+});
+
+route('DELETE', '/programs/:id/tasks/:task', 'program.write', async ({ db, ids }) => {
+  await db.prepare('DELETE FROM tasks WHERE id = ? AND program_id = ?').bind(ids[1], ids[0]).run();
+  return json({ ok: true });
+});
+
+// A follow-up of a task, by whoever runs the program or is responsible for it. later is "not yet", with a new day to ask again.
+route('POST', '/programs/:id/tasks/mark', 'user', async ({ db, user, body, ids }) => {
+  const kind = oneOf(body.kind, TASK_KINDS, 'That choice') || fail(400, 'Choose what happened.'), task = await findTask(db, user, ids[0], body.task_id);
+  if (!task.edits && !task.mine) fail(403, 'You do not have access to change this.');
+  const at = whenOf(body), due = kind === 'later' ? readDay(body.due, 'when to follow it up again') : null, note = text(body.note, 500);
+  if (kind === 'note' && !note) fail(400, 'Write the note first.');
+  await db.batch([
+    db.prepare('INSERT INTO task_log (task_id, kind, note, to_due, by_id, at) VALUES (?, ?, ?, ?, ?, ?)').bind(task.id, kind, note, due, user.id, at),
+    ...(kind === 'done' ? [db.prepare('UPDATE tasks SET done_at = ?, done_by = ? WHERE id = ?').bind(at, user.id, task.id)] : []),
+    ...(kind === 'reopened' || kind === 'later' ? [db.prepare('UPDATE tasks SET done_at = NULL, done_by = NULL WHERE id = ?').bind(task.id)] : []),
+    ...(due ? [db.prepare('UPDATE tasks SET due = ?, days_before = NULL WHERE id = ?').bind(due, task.id)] : []),
+  ]);
+  return json({ task: await findTask(db, user, ids[0], task.id) });
 });
 
 // ----- agenda -----
@@ -1179,8 +1254,7 @@ route('POST', '/programs/:id/log', 'user', async ({ db, user, body, ids }) => {
   // Anyone deleted meanwhile is left out.
   const list = (await db.prepare('SELECT id FROM people WHERE id IN (SELECT value FROM json_each(?))').bind(JSON.stringify(asked)).all()).results.map((p) => p.id);
   if (!list.length) fail(404, 'That person is no longer in the register.');
-  // When it happened, as the device recorded it. Anything odd (the future, long ago) counts as now.
-  const said = Date.parse(body.at), at = stamp(said > Date.now() - 30 * 864e5 && said < Date.now() + 3e5 ? said : Date.now());
+  const at = whenOf(body);
   const people = JSON.stringify(list);
   const { n: within } = all ? await db.prepare(`SELECT COUNT(*) AS n FROM people WHERE id IN (SELECT value FROM json_each(?)) AND ${inProgram(user, place)}`).bind(people).first() : { n: 0 };
   if (within !== list.length) {

@@ -53,6 +53,9 @@ export function exampleArea(area, last, now) {
   };
   const team = (id, ...duties) => duties.forEach(([duty, person]) => out.push([`INSERT INTO program_roles (program_id, responsibility_id, person_id) VALUES (${id}, (SELECT id FROM responsibilities WHERE area_id = ? AND name = ?), ?)`, [area, duty, person.id]]));
   const agenda = (id, items) => insert('agenda_items', id, items.map(([start_time, title, lead], i) => ({ position: i + 1, start_time, title, lead })));
+  // As [what, responsibility or person, days before the program, note]; done ones as well.
+  const tasks = (id, items) => items.forEach(([title, who, before, done]) => out.push([`INSERT INTO tasks (program_id, title, responsibility_id, person_id, days_before, done_at, done_by) VALUES (${id}, ?, (SELECT id FROM responsibilities WHERE area_id = ? AND name = ?), ?, ?, ?, ?)`,
+    [title, area, typeof who === 'string' ? who : null, who?.id ?? null, before, done ? at(-1) : null, done ? people[0].id : null]]));
   const report = (id, text, by, days) => insert('program_reports', id, [{ text, by_id: by.id, at: at(days) }]);
 
   const done = program('Family gathering');
@@ -64,8 +67,10 @@ export function exampleArea(area, last, now) {
   const running = program('Area meet');
   const kinds = ['coming', 'message', 'call_missed', 'coming', 'not_coming', 'later', 'message', 'coming', 'reconfirmed'];
   record(running, people.slice(0, 27).map((p, i) => [p, people[i % 4], kinds[i % kinds.length], -1, i * 7, { ...(kinds[i % kinds.length] === 'later' && { follow_up_at: at(i % 2 ? 1 : 0, 30) }), ...(i === 4 && { note: 'Travelling that day' }) }]));
-  team(running, ['Convenor', people[1]], ['Delegation', people[6]]);
+  team(running, ['Convenor', people[1]], ['Delegation', people[6]], ['Media', people[14]]);
   agenda(running, [['10:00', 'Opening', people[1].name], ['10:20', 'Plans for the next months', null], ['11:30', 'Unit discussions', null]]);
+
+  tasks(running, [['Launch the poster', 'Media', 7, true], ['Book the hall', people[1], 6], ['Share the poster again', 'Media', 2], ['Order the food', 'Food', 1], ['Thank everyone who helped', 'Convenor', -1]]);
 
   const unitOnly = (unit) => people.filter((p) => p.unit === unit);
   const circle = program('Study circle'), purathur = unitOnly('Purathur');

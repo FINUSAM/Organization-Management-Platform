@@ -826,6 +826,36 @@ try {
     const u = (await admin('GET', '/units')).data.find((x) => x.name === uAdmin.unit); await admin('PUT', `/units/${u.id}`, { name: 'Renamed' }); assert.equal((await groups()).find((x) => x.id === mine.id).unit, 'Renamed');
     await admin('PUT', '/area', { area_id: home.id }); assert.deepEqual(await groups(), []); await statusOf(admin, [['PUT', `/groups/${G}`, { name: 'x' }, 404], ['POST', '/programs', { name: 'x', group_id: G }, 400], ['DELETE', `/areas/${area}`, undefined, 200]]);
   });
+  await check('tasks: a day and someone responsible for each, followed up by them or by whoever runs the program', async () => {
+    const area = (await admin('POST', '/areas', { name: 'Tasks', is_test: true })).data.id; await admin('PUT', '/area', { area_id: area });
+    const folk = (await admin('GET', '/people')).data.people, [, , uAdmin, media, helper] = folk, tasks = async (who = admin) => (await who('GET', '/tasks')).data.tasks;
+    assert.deepEqual((await tasks()).map((t) => [t.title, t.responsibility, t.who.length, !!t.done_at]).slice(0, 2), [['Launch the poster', 'Media', 1, true], ['Book the hall', null, 1, false]]);
+    const g = (await admin('POST', '/programs', { name: 'Camp', date: '2027-03-10', planned: true })).data, T = `/programs/${g.id}/tasks`, duties = (await admin('GET', '/responsibilities')).data, duty = duties.find((r) => r.name === 'Media').id, row = async (id, who = admin) => (await tasks(who)).find((t) => t.id === id);
+    // Whoever holds the responsibility is responsible, also when that is decided later. The day moves with the program.
+    const { task } = (await admin('POST', T, { title: ' Launch the poster ', responsibility_id: duty, days_before: 4 })).data; assert.deepEqual([task.title, task.due, task.who, task.mine, task.edits], ['Launch the poster', '2027-03-06', [], false, true]);
+    await admin('PUT', `/programs/${g.id}/team`, { responsibility_id: duty, person_id: media.id, on: true }); assert.deepEqual((await row(task.id)).who, [{ id: media.id, name: media.name }]);
+    await admin('PUT', `/programs/${g.id}`, { name: 'Camp', date: '2027-03-20' }); assert.equal((await row(task.id)).due, '2027-03-16');
+    await admin('PUT', `/programs/${g.id}`, { name: 'Camp', date: '2027-03' }); assert.deepEqual((({ due, days_before }) => [due, days_before])(await row(task.id)), [null, 4]); await admin('PUT', `/programs/${g.id}`, { name: 'Camp', date: '2027-03-20' });
+    const own = (await admin('POST', T, { title: 'Book the bus', person_id: helper.id, responsibility_id: duty, due: '2027-03-01' })).data.task; assert.deepEqual([own.responsibility, own.who[0].id, own.due], [null, helper.id, '2027-03-01']);
+    await statusOf(admin, [['POST', T, { title: '' }, 400], ['POST', T, { title: 'x', due: 'soon' }, 400], ['POST', T, { title: 'x', days_before: 1.5 }, 400], ['POST', T, { title: 'x', days_before: 999 }, 400], ['POST', T, { title: 'x', person_id: 57 }, 400], ['POST', T, { title: 'x', responsibility_id: 1 }, 400], ['PUT', `${T}/9999`, { title: 'x' }, 404], ['POST', '/programs/9999/tasks', { title: 'x' }, 404]]);
+    // Someone who only makes calls sees theirs, says how it stands, and changes nothing else.
+    await admin('PUT', `/people/${media.id}/access`, { can_login: true, role: 'caller', password: 'task-pass-0' }); const poster = client(); await poster('POST', '/login', { phone: media.phone, password: 'task-pass-0' });
+    assert.ok((await tasks(poster)).every((t) => t.mine && !t.edits)); assert.ok(await row(task.id, poster)); assert.equal(await row(own.id, poster), undefined);
+    const mark = async (who, id, body) => (await who('POST', `${T}/mark`, { task_id: id, ...body })).data.task;
+    await statusOf(poster, [['POST', `${T}/mark`, { task_id: own.id, kind: 'done' }, 404], ['PUT', `${T}/${task.id}`, { title: 'x' }, 403], ['DELETE', `${T}/${task.id}`, undefined, 403], ['POST', T, { title: 'x' }, 403], ['POST', `${T}/mark`, { task_id: task.id, kind: 'later' }, 400], ['POST', `${T}/mark`, { task_id: task.id, kind: 'odd' }, 400], ['POST', `${T}/mark`, { task_id: task.id, kind: 'note' }, 400]]);
+    assert.deepEqual((({ due, days_before }) => [due, days_before])(await mark(poster, task.id, { kind: 'later', due: '2027-03-18', note: 'Waiting for the photo' })), ['2027-03-18', null]);
+    const done = await mark(poster, task.id, { kind: 'done' }); assert.deepEqual([!!done.done_at, done.done_by, done.log.map((l) => [l.kind, l.note, l.to_due])], [true, media.name, [['later', 'Waiting for the photo', '2027-03-18'], ['done', null, null]]]);
+    assert.equal((await mark(admin, task.id, { kind: 'reopened' })).done_at, null); assert.equal((await mark(admin, task.id, { kind: 'message' })).log.length, 4);
+    // A unit admin sees and runs those of their unit, and not the area's.
+    await admin('PUT', `/people/${uAdmin.id}/access`, { can_login: true, role: 'unit_admin', password: 'task-pass-1' }); const unit = client(); await unit('POST', '/login', { phone: uAdmin.phone, password: 'task-pass-1' });
+    const small = (await unit('POST', '/programs', { name: 'Unit meet' })).data.id, mine = (await unit('POST', `/programs/${small}/tasks`, { title: 'Chairs', person_id: uAdmin.id })).data.task; assert.deepEqual([mine.mine, mine.edits, mine.due], [true, true, null]);
+    assert.ok((await tasks(unit)).every((t) => t.program_id === small || t.mine)); await statusOf(unit, [['POST', T, { title: 'x' }, 403], ['POST', `/programs/${small}/tasks`, { title: 'x', person_id: folk.find((p) => p.unit !== uAdmin.unit).id }, 400]]);
+    // The program's own page has them all; dropped programs leave the overall list. A person who goes leaves the task behind.
+    assert.equal((await admin('GET', `/programs/${g.id}/team`)).data.tasks.length, 2); await admin('DELETE', `/people/${helper.id}`); assert.deepEqual((await row(own.id)).who, []);
+    await admin('PUT', `/programs/${g.id}/stage`, { stage: 'dropped' }); assert.equal(await row(task.id), undefined); assert.equal((await admin('GET', `/programs/${g.id}/team`)).data.tasks.length, 2);
+    await statusOf(admin, [['DELETE', `${T}/${task.id}`, undefined, 200], ['DELETE', `/programs/${g.id}`, undefined, 200]]);
+    await admin('PUT', '/area', { area_id: home.id }); assert.deepEqual(await tasks(), []); await statusOf(admin, [['DELETE', `/areas/${area}`, undefined, 200]]);
+  });
   await check('links: each site gives the address that shows the post, and what its page says is read', async () => {
     const of = (u) => { const l = linkOf(u); return [l.site, l.url, l.embed && new URL(l.embed).hostname, l.shape]; };
     assert.deepEqual(of('https://instagram.com/p/XyZ/?utm_source=a'), ['Instagram', 'https://www.instagram.com/p/XyZ/', 'www.instagram.com', 'post']);

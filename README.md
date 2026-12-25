@@ -18,6 +18,7 @@ It is built for phones first, with a larger layout on desktop, and runs on Cloud
 - **Call-backs** — when someone says "I'll tell you later", set a time. They show up under "Due now" when it arrives.
 - **My calls** — everyone who logs in has a list of the people assigned to them, with Call and WhatsApp buttons.
 - **Responsibilities** — put people in charge of things in a program, such as convenor, food, delegation or media. Add more to the list at any time, and set aside the ones a program does not need.
+- **Tasks** — list what has to be done for a program, such as launching its poster. Each task has someone responsible and a day to follow it up: a date, or some days before the program, which moves along with it. See what is late, due today or coming up across all programs, ask whoever is responsible on WhatsApp, and record "done" or "not yet" in one tap.
 - **Agenda** — list what happens in a program, in order, with the time and who does it.
 - **Report and photos** — end a program when it is over, then submit its report and add photos.
 - **Posters** — make a poster from one of 12 templates, for a program (its name, date, time and guests are filled in) or on its own. Change the words, colors, fonts, photos, background, logos and size, then download or share it. Posters made in another app can be uploaded and kept with the rest, and so can links to posts on Instagram, Facebook and elsewhere, shown with a preview. See [Posters](#posters).
@@ -31,8 +32,8 @@ It is built for phones first, with a larger layout on desktop, and runs on Cloud
 The app keeps working without an internet connection.
 
 - **Reading:** pages you have opened are saved on your device and shown again when there is no connection.
-- **Changing:** follow-up entries, caller assignments, responsibilities, the agenda and a person's details can be changed offline. They wait on the device and are sent, in order, when the connection is back.
-- **Needs a connection:** logging in, logins and passwords, adding or deleting people, creating, starting, ending or deleting programs, switching area, changing areas, units or groups, changing the schedule, terms and the handover, submitting a report, adding photos, saving posters and adding links. A report you are writing, or a change to a poster you had open, is kept on the device until it can be saved.
+- **Changing:** follow-up entries, caller assignments, responsibilities, marking a task done or not yet, the agenda and a person's details can be changed offline. They wait on the device and are sent, in order, when the connection is back.
+- **Needs a connection:** logging in, logins and passwords, adding or deleting people, creating, starting, ending or deleting programs, switching area, changing areas, units or groups, adding or editing tasks, changing the schedule, terms and the handover, submitting a report, adding photos, saving posters and adding links. A report you are writing, or a change to a poster you had open, is kept on the device until it can be saved.
 
 When two people change the same thing, these rules decide the result:
 
@@ -40,7 +41,7 @@ When two people change the same thing, these rules decide the result:
 |---|---|
 | Follow-up entries | Both are kept. The status follows whichever happened last, by the time it was made, not the time it was sent. |
 | A person's details, an agenda item | Merged field by field. If someone else changed the same field first, their value stays and you are told yours was not used. |
-| Caller, responsibilities, agenda order | The change that reaches the server last wins. |
+| Caller, responsibilities, agenda order, whether a task is done | The change that reaches the server last wins. |
 | Something the server refuses (for example, the item was deleted) | Listed for you under "Could not be saved", never dropped silently. |
 
 A change is never applied twice, even if it has to be sent again.
@@ -75,6 +76,7 @@ For someone who fits none of the roles, choose **Custom** and set each part:
 Good to know:
 
 - Everyone who logs in can follow up the people assigned to them, whatever else they can do.
+- Someone responsible for a task sees it under My calls and can say how it stands, even if they cannot open the program.
 - Editing a program covers everything inside it: follow-up, callers, attendance, responsibilities, agenda, report and photos. The list of responsibilities belongs to the area, so a unit cannot change it.
 - Someone who works on a program but has no access to People sees names and units there, and phone numbers only if they can edit a program. Other details stay hidden.
 - Only someone who can give a person their login can change that person's phone number, or delete them.

@@ -23,7 +23,7 @@ const QUEUED = [
   ['PUT', /^\/programs\/(\d+)\/entries$/, 'assign'], ['PUT', /^\/programs\/(\d+)\/team$/, 'team'], ['PUT', /^\/programs\/(\d+)\/needed$/, 'needed'],
   ['POST', /^\/programs\/(\d+)\/agenda$/, 'agenda-add'], ['PUT', /^\/programs\/(\d+)\/agenda\/order$/, 'agenda-order'],
   ['PUT', /^\/agenda\/(-?\d+)$/, 'agenda-edit'], ['DELETE', /^\/agenda\/(-?\d+)$/, 'agenda-delete'],
-  ['PUT', /^\/people\/(\d+)$/, 'person'],
+  ['POST', /^\/programs\/(\d+)\/tasks\/mark$/, 'task-mark'], ['PUT', /^\/people\/(\d+)$/, 'person'],
 ];
 const PREFIX = 'cadres:';
 
@@ -158,9 +158,21 @@ const programEntry = (data) => (pid) => data.entries.find((e) => e.person_id ===
   || data.entries[data.entries.push({ person_id: pid, caller_id: null, status: 'new', follow_up_at: null }) - 1];
 const callsRow = (data, P) => (pid) => data.rows.find((r) => r.program_id === P && r.id === pid);
 
+// A follow-up of a task, in the list of all tasks or on its program's page.
+function markTask(op, b, data) {
+  const t = data.tasks?.find((x) => x.id === b.task_id);
+  if (!t) return;
+  if (b.kind === 'done') Object.assign(t, { done_at: op.at, done_by: me.name });
+  if (b.kind === 'reopened' || b.kind === 'later') Object.assign(t, { done_at: null, done_by: null });
+  if (b.kind === 'later') Object.assign(t, { due: b.due, days_before: null });
+  t.log = [...t.log, { id: op.id, kind: b.kind, note: clean(b.note), to_due: b.kind === 'later' ? b.due : null, by_name: me.name, at: op.at }];
+}
+
 function layOn(op, path, data, f) {
   const b = mapBody(op.body, f), P = op.program;
-  if (FOLLOW.includes(op.type)) {
+  if (op.type === 'task-mark') {
+    if (path === '/tasks' || path === `/programs/${P}/team`) markTask(op, b, data);
+  } else if (FOLLOW.includes(op.type)) {
     if (path === `/programs/${P}`) follow(op, b, data.events, programEntry(data));
     else if (path === '/my-calls') follow(op, b, data.events, callsRow(data, P));
   } else if (path === `/programs/${P}/team`) {
@@ -195,7 +207,7 @@ export function kindOf(method, path) {
   return null;
 }
 const touches = (op) => (FOLLOW.includes(op.type) ? [`/programs/${op.program}`, '/my-calls']
-  : op.type === 'person' ? ['/people'] : [`/programs/${op.program}/${op.type.startsWith('agenda') ? 'agenda' : 'team'}`]);
+  : op.type === 'person' ? ['/people'] : op.type === 'task-mark' ? ['/tasks', `/programs/${op.program}/team`] : [`/programs/${op.program}/${op.type.startsWith('agenda') ? 'agenda' : 'team'}`]);
 
 function describe(op) {
   const b = op.body;
@@ -209,6 +221,7 @@ function describe(op) {
     case 'assign': return `Caller for ${many(b.person_ids)}`;
     case 'team': return `${duty()}: ${b.on ? 'added' : 'removed'} ${name(b.person_id)}`;
     case 'needed': return `${duty()}: ${b.needed ? 'needed again' : 'not needed'}`;
+    case 'task-mark': return `${{ done: 'Done', reopened: 'Opened again', later: 'Not yet' }[b.kind] || 'Followed up'}: ${(saved('/tasks') || saved(`/programs/${op.program}/team`))?.tasks?.find((t) => t.id === b.task_id)?.title || 'a task'}`;
     case 'agenda-add': return `Agenda: added "${clean(b.title)}"`;
     case 'agenda-edit': return `Agenda: changed "${clean(b.title)}"`;
     case 'agenda-delete': return 'Agenda: removed an item';
@@ -231,6 +244,7 @@ function answer(op, who) {
     };
   }
   if (op.type === 'person') return view('/people')?.people.find((p) => p.id === op.person);
+  if (op.type === 'task-mark') { const task = touches(op).map((p) => view(p)?.tasks?.find((t) => t.id === op.body.task_id)).find(Boolean); return task && { task }; }
   const page = view(touches(op)[0]);
   return page && (op.type === 'team' ? { roles: page.roles } : op.type === 'needed' ? { skipped: page.skipped } : { id: op.temp, items: page.items });
 }
@@ -287,7 +301,8 @@ export function absorb(op, data) {
       for (const e of data.entries) if (row(e.person_id)) Object.assign(row(e.person_id), { status: e.status, follow_up_at: e.follow_up_at });
       d.events = [...d.events.filter((v) => !(v.program_id === P && who.has(v.person_id))), ...data.events.filter((v) => row(v.person_id))].sort(order);
     });
-  } else if (op.type === 'team' && data.roles) edit(`/programs/${P}/team`, (d) => { d.roles = data.roles; });
+  } else if (op.type === 'task-mark' && data.task) for (const p of touches(op)) edit(p, (d) => { d.tasks = d.tasks?.map((t) => (t.id === data.task.id ? data.task : t)); });
+  else if (op.type === 'team' && data.roles) edit(`/programs/${P}/team`, (d) => { d.roles = data.roles; });
   else if (op.type === 'needed' && data.skipped) edit(`/programs/${P}/team`, (d) => { d.skipped = data.skipped; });
   else if (op.type.startsWith('agenda') && data.items) edit(`/programs/${P}/agenda`, (d) => { d.items = data.items; });
   else if (op.type === 'person' && data.id) edit('/people', (d) => {
