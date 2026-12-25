@@ -189,13 +189,13 @@ addEventListener('message', (e) => {
 });
 // One with a picture is a card like a poster's, and opens the post when tapped. Without one the post is shown right there.
 const linkCard = (l) => (l.pictured || !l.embed
-  ? `<button data-post="${l.id}"${l.pictured ? '' : ' class="plain"'}>${l.pictured ? `<img src="/api/links/${l.id}/thumb" loading="lazy" alt="">` : K.icon('link')}<b>${K.esc(l.title)}</b><small>${K.esc(l.site)}</small></button>`
+  ? `<button data-post="${l.id}"${l.pictured ? '' : ' class="plain"'}>${l.pictured ? `<img src="/api/links/${l.id}/thumb?v=${l.pictured}" loading="lazy" alt="">` : K.icon('link')}<b>${K.esc(l.title)}</b><small>${K.esc(l.site)}</small></button>`
   : `<div class="live">${frameOf(l)}<button data-post="${l.id}"><b>${K.esc(l.title)}</b><small>${K.esc(l.site)}</small></button></div>`);
 // The ones with a picture first, so they line up with the posters.
-const linkCards = (list) => [...list].sort((a, b) => b.pictured - a.pictured || !!b.embed - !!a.embed).map(linkCard).join('');
+const linkCards = (list) => [...list].sort((a, b) => !!b.pictured - !!a.pictured || !!b.embed - !!a.embed).map(linkCard).join('');
 // Resolves true when it was deleted.
 const showLink = (l, may) => K.dialog(`${K.dialogHead(l.title, [l.site, l.by_name && `Added by ${l.by_name}`].filter(Boolean).join(' · '))}
-    ${l.embed ? frameOf(l) : l.pictured ? `<img class="post" src="/api/links/${l.id}/thumb" alt="">` : ''}
+    ${l.embed ? frameOf(l) : l.pictured ? `<img class="post" src="/api/links/${l.id}/thumb?v=${l.pictured}" alt="">` : ''}
     <div class="actions">${may ? '<button class="btn danger" data-delete>Delete</button>' : ''}<a class="btn primary" href="${K.esc(l.url)}" target="_blank" rel="noopener noreferrer">Open in ${K.esc(l.site)}</a></div>`, (d, close) => {
   if (may) d.querySelector('[data-delete]').onclick = async () => {
     if (!(await K.confirmDialog('Delete this link?', `It is removed from the program. The post stays on ${l.site}.`, 'Delete link'))) return;
@@ -208,10 +208,23 @@ async function smallPicture(src) {
   const img = new Image();
   img.src = src;
   await img.decode();
-  const c = document.createElement('canvas'), k = Math.min(1, 480 / img.naturalWidth, 900 / img.naturalHeight), g = c.getContext('2d');
+  const c = document.createElement('canvas'), k = Math.min(1, 800 / img.naturalWidth, 1400 / img.naturalHeight), g = c.getContext('2d');
   c.width = Math.max(1, Math.round(img.naturalWidth * k)); c.height = Math.max(1, Math.round(img.naturalHeight * k));
   g.fillStyle = '#ffffff'; g.fillRect(0, 0, c.width, c.height); g.imageSmoothingQuality = 'high'; g.drawImage(img, 0, 0, c.width, c.height);
-  return [.8, .6, .4].map((q) => c.toDataURL('image/jpeg', q).split(',')[1]).find((x) => x.length < 190000);
+  return [.82, .7, .55, .4].map((q) => c.toDataURL('image/jpeg', q).split(',')[1]).find((x) => x.length < 190000);
+}
+// Links whose picture could not be had when they were added are tried once more. Resolves true if any was found.
+const retried = new Set();
+async function findPictures(links) {
+  let found = false;
+  for (const l of links.filter((x) => !x.pictured && x.site === 'Instagram' && x.embed && !retried.has(x.id)).slice(0, 5)) {
+    retried.add(l.id);
+    try {
+      const { image } = await K.api('POST', '/links/look', { url: l.url }), thumb = image && await smallPicture(image);
+      if (thumb) { await K.api('PUT', `/links/${l.id}/thumb`, { thumb }); found = true; }
+    } catch { /* it stays as it is */ }
+  }
+  return found;
 }
 // Asks for a link and shows what it leads to before it is added. Resolves to the saved link.
 const addLink = (program) => K.dialog(`${K.dialogHead('Add a link', program.name)}<form class="grid2">
@@ -270,6 +283,7 @@ export async function list(kit, id, current) {
     const b = e.target.closest('[data-post]'), l = b && links.find((x) => x.id === Number(b.dataset.post));
     if (l && (await showLink(l, programs.find((g) => g.id === l.program_id)?.links)) && current()) K.visitHash(location.hash);
   });
+  findPictures(links.filter((l) => programs.find((g) => g.id === l.program_id)?.links)).then((found) => { if (found && current() && !document.querySelector('dialog[open]')) K.visitHash(location.hash); });
   const upload = async (files, program) => {
     const button = K.$('#new'), added = [];
     button.disabled = true; button.setAttribute('aria-busy', 'true');

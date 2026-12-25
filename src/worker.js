@@ -687,7 +687,7 @@ const kept = (data, type) => new Response(Uint8Array.fromBase64(data), { headers
 
 // Links are the program's own, so everyone who can make posters for it sees them, and whoever runs it adds and deletes them.
 const linksFor = (user, g) => levelOf(user, g) === 'write' || (!user.role && !!user.posters && postersFor(user, g));
-const LINK = 'l.id, l.program_id, l.url, l.title, l.at, l.thumb IS NOT NULL AS pictured, (SELECT name FROM people WHERE id = l.by_id) AS by_name';
+const LINK = 'l.id, l.program_id, l.url, l.title, l.at, COALESCE(LENGTH(l.thumb), 0) AS pictured, (SELECT name FROM people WHERE id = l.by_id) AS by_name';
 const withLink = (l) => ({ ...l, ...linkOf(l.url) });
 
 route('GET', '/posters', 'posters', async ({ db, user }) => {
@@ -762,6 +762,14 @@ route('GET', '/links/:id/thumb', 'posters', async ({ db, user, ids }) => {
   if (!row?.thumb) fail(404, 'That link no longer exists.');
   await linkedProgram(db, user, row.program_id);
   return kept(row.thumb, 'image/jpeg');
+});
+
+// A picture for a link that has none yet.
+route('PUT', '/links/:id/thumb', 'posters', async ({ db, user, body, ids }) => {
+  const row = await db.prepare('SELECT program_id FROM program_links WHERE id = ?').bind(ids[0]).first() || fail(404, 'That link no longer exists.');
+  if (!linksFor(user, await linkedProgram(db, user, row.program_id))) fail(403, 'Only those who run this program can change its links.');
+  await db.prepare('UPDATE program_links SET thumb = ? WHERE id = ? AND thumb IS NULL').bind(readJpeg(body.thumb, 200000), ids[0]).run();
+  return json({ ok: true });
 });
 
 route('DELETE', '/links/:id', 'posters', async ({ db, user, ids }) => {

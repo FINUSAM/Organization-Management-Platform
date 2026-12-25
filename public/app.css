@@ -569,8 +569,8 @@ p.areabar { gap: .35rem; }
 .post { display: block; width: 100%; max-width: 25rem; margin-inline: auto; border: 0; border-radius: .6rem; background: var(--soft); }
 iframe.post { color-scheme: light; height: 34rem; }
 iframe.post.wide { height: auto; aspect-ratio: 16 / 9; max-width: none; } iframe.post.tall { height: auto; aspect-ratio: 9 / 16; max-width: 20rem; } iframe.post.square { height: auto; aspect-ratio: 1; }
-img.post { max-height: 60vh; object-fit: contain; }
-.found { min-height: 3rem; } .found img.post { max-height: 45vh; } .found iframe.post.post { max-height: 45vh; }
+img.post { width: auto; max-width: 100%; max-height: 62vh; } /* always the whole picture */
+.found { min-height: 3rem; }
 .looking { display: grid; place-items: center; height: 14rem; border-radius: .6rem; background: var(--soft); animation: looking 1.2s ease-in-out infinite alternate; }
 @keyframes looking { to { opacity: .55; } }
 @media (prefers-reduced-motion: reduce) { .looking { animation: none; } }

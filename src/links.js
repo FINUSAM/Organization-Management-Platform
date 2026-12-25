@@ -63,6 +63,12 @@ export function pageAbout(html) {
   return { title: (caption || title).split('\n').map((l) => l.trim()).find(Boolean)?.slice(0, 200) || '', image: meta['og:image:secure_url'] || meta['og:image'] || meta['twitter:image'] || '' };
 }
 
+// Instagram's preview picture is cut to a square. The whole one is in the page that shows the post in a frame.
+export function wholePicture(html) {
+  const tag = /<img\s[^>]*\bEmbeddedMediaImage\b[^>]*>/i.exec(html)?.[0] || '';
+  return words(/\ssrc\s*=\s*"([^"]*)"/i.exec(tag)?.[1] || '');
+}
+
 const get = (u, accept) => fetch(u, { redirect: 'manual', signal: AbortSignal.timeout(8000), headers: { Accept: accept, 'Accept-Language': 'en', 'User-Agent': 'Mozilla/5.0 (compatible; LinkPreview/1.0)' } });
 // Follows redirects itself, so every address on the way is checked too.
 async function follow(start, accept) {
@@ -92,6 +98,16 @@ async function read(r, max, enough) {
   return out;
 }
 
+async function picture(address, from) {
+  try {
+    const at = address && publicUrl(address, from), got = at && await follow(at, 'image/*');
+    const type = got && /^image\/(jpeg|png|webp)/.exec(got.r.headers.get('Content-Type') || '')?.[0];
+    if (type && got.r.ok) { const bytes = await read(got.r, MAX_PICTURE); if (bytes.length <= MAX_PICTURE) return `data:${type};base64,${bytes.toBase64()}`; }
+    else await got?.r.body?.cancel();
+  } catch { /* no picture */ }
+  return null;
+}
+
 // Looks a link up. A site that does not answer, or gives nothing away, is no error: the link itself still works.
 export async function look(value) {
   let u = readUrl(value), about = { title: '', image: '' };
@@ -111,12 +127,14 @@ export async function look(value) {
   } catch { /* no answer */ }
   const link = linkOf(u.href);
   let image = null;
-  try {
-    const at = about.image && publicUrl(about.image, u), got = at && await follow(at, 'image/*');
-    const type = got && /^image\/(jpeg|png|webp)/.exec(got.r.headers.get('Content-Type') || '')?.[0];
-    if (type && got.r.ok) { const bytes = await read(got.r, MAX_PICTURE); if (bytes.length <= MAX_PICTURE) image = `data:${type};base64,${bytes.toBase64()}`; }
-    else await got?.r.body?.cancel();
-  } catch { /* no picture */ }
+  if (link.site === 'Instagram' && link.embed) {
+    try {
+      const page = await follow(new URL(link.embed), 'text/html');
+      if (page?.r.ok) image = await picture(wholePicture(new TextDecoder().decode(await read(page.r, MAX_PAGE))), page.u);
+      else await page?.r.body?.cancel();
+    } catch { /* the cut one, then */ }
+  }
+  image ||= await picture(about.image, u);
   // A login page or a site's front page has a title of its own, which says nothing about the post.
   if (/^(instagram|facebook|log ?in\b.*|x|youtube)$/i.test(about.title)) { about.title = ''; image = null; }
   return { ...link, title: about.title, image };
