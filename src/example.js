@@ -1,0 +1,74 @@
+// What a new test area is filled with, so everything can be tried without touching real people.
+// Nobody here exists. The phone numbers start with 1, which no Indian mobile number does, so calling one reaches nobody.
+
+// Made-up people have ids above this, apart from the real ones.
+export const TEST_IDS = 1000000;
+
+const UNITS = ['Hilltop', 'Lakeside', 'Market', 'Riverside'];
+const NAMES = ['Adil', 'Anas', 'Ashiq', 'Basil', 'Danish', 'Fadil', 'Farhan', 'Fayis', 'Hadi', 'Haris', 'Hisham', 'Ijas', 'Irfan', 'Jasim', 'Junaid', 'Kabir', 'Labeeb', 'Mazin', 'Midlaj', 'Munir',
+  'Nabil', 'Nadir', 'Naseem', 'Nihal', 'Omar', 'Rafi', 'Raihan', 'Rashid', 'Rayan', 'Sabith', 'Safwan', 'Sahal', 'Shadin', 'Shahid', 'Shamil', 'Suhail', 'Swalih', 'Tariq', 'Yasin', 'Zayan'];
+const DAY = 864e5;
+
+// The statements that fill it, as [sql, arguments]: one for each table and program, as only so many can run at once. last is the highest id used so far among made-up people.
+export function exampleArea(area, last, now) {
+  const out = [], day = (n) => new Date(now + 330 * 60000 + n * DAY).toISOString().slice(0, 10), at = (days, minutes = 0) => new Date(now + days * DAY - minutes * 60000).toISOString().replace(/\.\d{3}Z$/, 'Z');
+  const cells = (keys) => keys.map((k) => `value ->> '$.${k}'`).join(', ');
+  const add = (table, rows, keys = Object.keys(rows[0])) => out.push([`INSERT INTO ${table} (${keys.join(', ')}) SELECT ${cells(keys)} FROM json_each(?)`, [JSON.stringify(rows)]]);
+  add('units', UNITS.map((name) => ({ area_id: area, name })));
+
+  const people = NAMES.map((name, i) => {
+    const place = Math.floor(i / UNITS.length), kind = i % 13;
+    return {
+      id: last + i + 1, area_id: area, name: `${name} (test)`, phone: `+91100000${String(i + 1).padStart(4, '0')}`, unit: UNITS[i % UNITS.length],
+      type: place < 3 ? 'Member' : place < 8 ? 'Worker' : 'Associate', to_be_member: place >= 3 && place < 5 ? 'Yes' : null,
+      tier: kind === 11 ? 'G' : kind === 12 ? 'T' : place === 0 ? 'S' : place < 3 ? 'A' : 'BCDEF'[i % 5], available_until: kind === 12 ? day(21) : null,
+      status: kind === 11 ? 'Abroad' : kind === 7 ? 'Inactive' : 'Active', location: kind === 11 ? 'Dubai' : null, notes: i === 5 ? 'Works evenings. Best to call before 5 PM.' : null,
+    };
+  });
+  add('people', people);
+
+  // Programs are found again by name, as their ids are only known once they are in.
+  add('programs', [
+    { name: 'Family gathering', date: day(-20), ended_at: at(-19) },
+    { name: 'Area meet', date: day(6), plan_note: 'Everyone in the area' },
+    { name: 'Study circle', date: day(3), unit: 'Riverside' },
+    { name: 'Sports evening', date: day(-9), unit: 'Market', ended_at: at(-8) },
+    { name: 'House visits', date: day(17), unit: 'Hilltop', planned: 1 },
+    { name: 'Night camp', date: day(30), alt_date: day(31), planned: 1, plan_note: 'Settle the place first' },
+    { name: 'Leaders planning meet', date: day(-2), planned: 1 },
+    { name: 'Book fair', date: day(75).slice(0, 7), planned: 1 },
+  ].map((g) => ({ area_id: area, planned: 0, ...g })), ['name', 'area_id', 'unit', 'date', 'alt_date', 'plan_note', 'planned', 'ended_at']);
+  const program = (name) => `(SELECT id FROM programs WHERE area_id = ${Number(area)} AND name = '${name}')`;
+  const insert = (table, id, rows, keys = Object.keys(rows[0])) => out.push([`INSERT INTO ${table} (program_id, ${keys.join(', ')}) SELECT ${id}, ${cells(keys)} FROM json_each(?)`, [JSON.stringify(rows)]]);
+  // What happened with some people: [person, caller, kind, days from now, minutes before that, more]. Each has one line, so it gives their status.
+  const record = (id, lines) => {
+    insert('entries', id, lines.map(([person, caller, kind,,, extra = {}]) => ({ person_id: person.id, caller_id: caller.id, status: { message: 'waiting', call_missed: 'missed' }[kind] || kind, follow_up_at: extra.follow_up_at || null })));
+    insert('events', id, lines.map(([person, caller, kind, days, minutes, extra = {}]) => ({ person_id: person.id, kind, by_id: caller.id, at: at(days, minutes), follow_up_at: extra.follow_up_at || null, note: extra.note || null })));
+  };
+  const team = (id, ...duties) => duties.forEach(([duty, person]) => out.push([`INSERT INTO program_roles (program_id, responsibility_id, person_id) VALUES (${id}, (SELECT id FROM responsibilities WHERE area_id = ? AND name = ?), ?)`, [area, duty, person.id]]));
+  const agenda = (id, items) => insert('agenda_items', id, items.map(([start_time, title, lead], i) => ({ position: i + 1, start_time, title, lead })));
+  const report = (id, text, by, days) => insert('program_reports', id, [{ text, by_id: by.id, at: at(days) }]);
+
+  const done = program('Family gathering');
+  record(done, people.map((p, i) => [p, people[i % 4], i % 7 === 3 ? 'not_coming' : 'attended', -20, i]));
+  team(done, ['Convenor', people[0]], ['Food', people[5]], ['Food', people[9]], ['Media', people[14]]);
+  agenda(done, [['16:00', 'Welcome', people[0].name], ['16:15', 'Talk', 'A guest'], ['17:00', 'Games for children', null], ['18:00', 'Tea', null]]);
+  report(done, 'It went well. Most people came, many with their families.\n\nThe games ran late, so next time tea should come first.', people[0], -18);
+
+  const running = program('Area meet');
+  const kinds = ['coming', 'message', 'call_missed', 'coming', 'not_coming', 'later', 'message', 'coming', 'reconfirmed'];
+  record(running, people.slice(0, 27).map((p, i) => [p, people[i % 4], kinds[i % kinds.length], -1, i * 7, { ...(kinds[i % kinds.length] === 'later' && { follow_up_at: at(i % 2 ? 1 : 0, 30) }), ...(i === 4 && { note: 'Travelling that day' }) }]));
+  team(running, ['Convenor', people[1]], ['Delegation', people[6]]);
+  agenda(running, [['10:00', 'Opening', people[1].name], ['10:20', 'Plans for the next months', null], ['11:30', 'Unit discussions', null]]);
+
+  const unitOnly = (unit) => people.filter((p) => p.unit === unit);
+  const circle = program('Study circle'), riverside = unitOnly('Riverside');
+  record(circle, riverside.slice(0, 6).map((p, i) => [p, riverside[i % 2], ['coming', 'coming', 'message', 'call_missed', 'not_coming', 'coming'][i], -1, i * 11]));
+  agenda(circle, [['20:00', 'Reading', riverside[0].name], ['20:40', 'Discussion', null]]);
+
+  const sports = program('Sports evening'), market = unitOnly('Market');
+  record(sports, market.slice(0, 7).map((p, i) => [p, market[0], i === 2 ? 'not_coming' : 'attended', -9, i]));
+
+  out.push(['INSERT INTO settings (key, value) VALUES (?, ?)', [`term:${area}`, JSON.stringify({ start: day(-120), end: day(610) })]]);
+  return out;
+}

@@ -1,5 +1,7 @@
 import { hashPassword, verifyPassword, sha256, sameSecret, randomToken } from './auth.js';
 import { normalizePhone } from './phone.js';
+import { HttpError, fail, ROLES, LEVELS, ACCESS, PICKED, USER, userFrom, inScope, inProgram, seesAll, mayPeople, mayManage, editsSome, levelOf, allows, mayPlace, needProgram, findPlace } from './access.js';
+import { exampleArea, TEST_IDS } from './example.js';
 
 const TYPES = ['Member', 'Worker', 'Associate'];
 const PERSON_STATUSES = ['Active', 'Inactive', 'Abroad', 'Other state'];
@@ -13,10 +15,6 @@ const SESSION_DAYS = 30;
 const ATTEMPT_WINDOW = 15 * 60;
 const COOKIE = 'session';
 
-class HttpError extends Error {
-  constructor(status, message) { super(message); this.status = status; }
-}
-const fail = (status, message) => { throw new HttpError(status, message); };
 const now = () => Math.floor(Date.now() / 1000);
 const json = (data, status = 200, headers = {}) =>
   Response.json(data, { status, headers: { 'Cache-Control': 'no-store', ...headers } });
@@ -54,7 +52,15 @@ const checkPassword = (p) => {
   return p;
 };
 
-async function readPerson(db, body) {
+// A unit of the area they work in, by its name. Someone in a unit role only ever has their own.
+async function readUnit(db, user, name) {
+  const unit = text(name) || fail(400, 'Choose a unit.');
+  const found = await db.prepare('SELECT name FROM units WHERE area_id = ? AND name = ?').bind(user.area.id, unit).first() || fail(400, 'Choose a unit from the list.');
+  if (user.unit !== null && found.name !== user.unit) fail(403, `You can only do this in ${user.unit}.`);
+  return found.name;
+}
+
+async function readPerson(db, user, body) {
   const tiers = (await db.prepare('SELECT code FROM tiers').all()).results.map((t) => t.code);
   const phone = normalizePhone(body.phone);
   if (phone && !/^\+\d{8,15}$/.test(phone)) fail(400, 'Check the phone number.');
@@ -67,7 +73,7 @@ async function readPerson(db, body) {
   return {
     name: text(body.name) || fail(400, 'Enter a name.'),
     phone,
-    unit: text(body.unit) || fail(400, 'Choose a unit.'),
+    unit: await readUnit(db, user, body.unit),
     type: oneOf(body.type, TYPES, 'Type') || fail(400, 'Choose a type.'),
     blood_group: text(body.blood_group, 10),
     to_be_member: oneOf(body.to_be_member, ['Yes', 'No'], 'To be member'),
@@ -93,47 +99,6 @@ function readDates(body) {
 }
 const programName = (body) => text(body.name) || fail(400, 'Enter a program name.');
 
-// ---------- access ----------
-// Read on every request, so a change to someone's access counts from their next tap.
-
-const LEVELS = ['none', 'read', 'write'];
-const atLeast = (have, need) => LEVELS.indexOf(have) >= LEVELS.indexOf(need);
-const mayPeople = (user, need) => !!user.is_admin || atLeast(user.people_access, need);
-// All programs, or one. Being allowed to change a program always includes seeing it.
-const mayPrograms = (user, need) => !!user.is_admin || atLeast(user.programs_access, need);
-const mayProgram = (user, need, id) => mayPrograms(user, need) || user.program_ids.includes(id);
-const someProgram = (user) => mayPrograms(user, 'read') || user.program_ids.length > 0;
-const editsSome = (user) => mayPrograms(user, 'write') || user.program_ids.length > 0;
-// Whoever may change a program can make posters; anyone else needs it ticked.
-const makesPosters = (user) => !!user.posters || editsSome(user);
-
-const refuse = (need) => fail(403, need === 'write' ? 'You do not have access to change this.' : 'You do not have access to this.');
-const needProgram = (user, need, id) => mayProgram(user, need, id) || refuse(need);
-
-// The programs picked for someone, as a list on their row.
-const PICKED = (person) => `(SELECT json_group_array(x.program_id) FROM program_editors x WHERE x.person_id = ${person}.id) AS program_ids`;
-const withPicked = (row) => ({ ...row, program_ids: JSON.parse(row.program_ids) });
-
-// Sent with every answer, so an open app notices when what its user may do has changed.
-const accessTag = (u) => (u.is_admin ? 'admin' : [u.people_access, u.programs_access, ...u.program_ids, ...(u.posters ? ['posters'] : [])].join(' '));
-
-// What a route can ask for. One about a program has the program's id first in its path.
-const ACCESS = {
-  public: () => true,
-  user: () => true,
-  admin: (user) => !!user.is_admin || fail(403, 'Only admins can do this.'),
-  names: (user) => mayPeople(user, 'read') || someProgram(user) || refuse('read'),
-  'people.read': (user) => mayPeople(user, 'read') || refuse('read'),
-  'people.write': (user) => mayPeople(user, 'write') || refuse('write'),
-  'programs.read': (user) => someProgram(user) || refuse('read'),
-  'programs.write': (user) => mayPrograms(user, 'write') || refuse('write'),
-  posters: (user) => makesPosters(user) || refuse('read'),
-  // For things inside a program, named by their own id: the handler then checks which program it is.
-  'some.write': (user) => editsSome(user) || refuse('write'),
-  'program.read': (user, ids) => needProgram(user, 'read', ids[0]),
-  'program.write': (user, ids) => needProgram(user, 'write', ids[0]),
-};
-
 // ---------- sessions ----------
 
 const cookie = (value, maxAge) =>
@@ -144,11 +109,8 @@ const readToken = (req) => (req.headers.get('Cookie') || '').match(/(?:^|;\s*)se
 async function currentUser(req, db) {
   const token = readToken(req);
   if (!token) return null;
-  const user = await db.prepare(
-    `SELECT p.id, p.name, p.is_admin, p.people_access, p.programs_access, p.posters, ${PICKED('p')} FROM sessions s JOIN people p ON p.id = s.person_id
-     WHERE s.token_hash = ? AND s.expires_at > ? AND p.can_login = 1`
-  ).bind(await sha256(token), now()).first();
-  return user && withPicked(user);
+  const row = await db.prepare(USER).bind(await sha256(token), now()).first();
+  return row && userFrom(row);
 }
 
 async function startSession(db, personId) {
@@ -179,7 +141,7 @@ const setupNeeded = async (db) =>
   !(await db.prepare('SELECT 1 AS x FROM people WHERE is_admin = 1 AND can_login = 1 AND password_hash IS NOT NULL LIMIT 1').first());
 
 // ---------- routes ----------
-// access is one of ACCESS above. 'user' is any login: those handlers check for themselves what is theirs.
+// access is one of ACCESS in access.js. 'user' is any login: those handlers check for themselves what is theirs.
 
 const routes = [];
 const route = (method, path, access, handler) =>
@@ -197,7 +159,12 @@ route('POST', '/setup', 'public', async ({ req, env, db, body }) => {
   const { results } = await db.prepare('SELECT id FROM people WHERE phone = ?').bind(phone).all();
   if (results.length !== 1) fail(400, 'That phone number does not match exactly one person in the register.');
   const hash = await hashPassword(checkPassword(body.password));
-  await db.prepare('UPDATE people SET can_login = 1, is_admin = 1, password_hash = ? WHERE id = ?').bind(hash, results[0].id).run();
+  await db.batch([
+    db.prepare('UPDATE people SET can_login = 1, is_admin = 1, password_hash = ? WHERE id = ?').bind(hash, results[0].id),
+    // Whatever was put straight into the database before there was anyone to log in goes to the first area.
+    ...['people', 'programs'].map((t) => db.prepare(`UPDATE ${t} SET area_id = 1 WHERE area_id IS NULL`)),
+    db.prepare('INSERT OR IGNORE INTO units (area_id, name) SELECT DISTINCT area_id, unit FROM people ORDER BY unit'),
+  ]);
   await clear();
   return json({ ok: true }, 200, await startSession(db, results[0].id));
 });
@@ -236,105 +203,151 @@ route('POST', '/password', 'user', async ({ req, db, user, body }) => {
 route('GET', '/my-calls', 'user', async ({ db, user }) => {
   const [rows, events] = await db.batch([
     db.prepare(
-      `SELECT e.program_id, g.name AS program, g.date, p.id, p.name, p.phone, p.unit, p.type, e.status, e.follow_up_at
+      `SELECT e.program_id, g.name AS program, g.date, p.id, p.name, p.phone, p.unit, p.type, e.status, e.follow_up_at, g.area_id AS program_area, g.unit AS program_unit
        FROM entries e JOIN programs g ON g.id = e.program_id JOIN people p ON p.id = e.person_id
        LEFT JOIN tiers t ON t.code = p.tier
-       WHERE e.caller_id = ? AND g.ended_at IS NULL AND g.planned = 0 ORDER BY g.date IS NULL, g.date DESC, g.id DESC, COALESCE(t.sort_order, 99), p.name`
-    ).bind(user.id),
+       WHERE e.caller_id = ? AND p.area_id = ? AND g.ended_at IS NULL AND g.planned = 0 ORDER BY g.date IS NULL, g.date DESC, g.id DESC, COALESCE(t.sort_order, 99), p.name`
+    ).bind(user.id, user.area.id),
     db.prepare(
       `SELECT ${EVENT_COLUMNS} FROM events v JOIN entries e ON e.program_id = v.program_id AND e.person_id = v.person_id
        LEFT JOIN people b ON b.id = v.by_id WHERE e.caller_id = ? ORDER BY ${BY_TIME}`
     ).bind(user.id),
   ]);
-  return json({ rows: rows.results, events: events.results });
+  // edits: whether they may do more with this person than call them, such as mark attendance.
+  const edits = (r) => allows(levelOf(user, { id: r.program_id, area_id: r.program_area, unit: r.program_unit }), 'record') && (user.unit === null || r.unit === user.unit);
+  return json({ rows: rows.results.map(({ program_area, program_unit, ...r }) => ({ ...r, edits: edits({ ...r, program_area, program_unit }) })), events: events.results });
 });
 
 // ----- people -----
 
 // Working on a program needs everyone's name and unit, and their number to call them. The rest of the
-// register is for those who may see People, and who can do what is for admins.
+// register is for those who may see People, and who can do what is for those who give logins.
 const NAME_COLUMNS = 'id, name, unit, type, tier, available_until, status, can_login';
 const DETAIL_COLUMNS = `${NAME_COLUMNS}, phone, blood_group, to_be_member, location, notes`;
-const personColumns = (user) => (user.is_admin ? `${DETAIL_COLUMNS}, is_admin, last_login_at, people_access, programs_access, posters, ${PICKED('people')}`
+const LOGIN_COLUMNS = `is_admin, role, people_access, programs_access, posters, ${PICKED('people')}`;
+const personColumns = (user) => (user.gives.length ? `${DETAIL_COLUMNS}, last_login_at, ${LOGIN_COLUMNS}`
   : mayPeople(user, 'read') ? DETAIL_COLUMNS : editsSome(user) ? `${NAME_COLUMNS}, phone` : NAME_COLUMNS);
-const personFor = (user) => (user.is_admin ? withPicked : (row) => row);
+const withPicked = (row) => ({ ...row, program_ids: JSON.parse(row.program_ids) });
+// manageable: whether the one asking may change this person's login.
+const personFor = (user) => (user.gives.length ? (row) => { const p = withPicked(row); return { ...p, manageable: mayManage(user, p) }; } : (row) => row);
 const readBack = async (db, user, id) => personFor(user)(await db.prepare(`SELECT ${personColumns(user)} FROM people WHERE id = ?`).bind(id).first());
+// Someone among the people they work with, with all it takes to decide what may be done with them.
+const findPerson = async (db, user, id) => withPicked(await db.prepare(`SELECT ${DETAIL_COLUMNS}, password_hash, ${LOGIN_COLUMNS} FROM people WHERE id = ? AND ${inScope(user)}`).bind(id).first()
+  || fail(404, 'That person is no longer in the register.'));
 
 route('GET', '/people', 'names', async ({ db, user }) => {
-  const [, people, tiers] = await db.batch([
+  const [, people, tiers, units] = await db.batch([
     // Anyone whose time here has run out is away again.
     db.prepare(`UPDATE people SET tier = '${AWAY}', available_until = NULL WHERE tier = '${HERE_FOR_NOW}' AND available_until < ?`).bind(today()),
-    db.prepare(`SELECT ${personColumns(user)} FROM people ORDER BY name COLLATE NOCASE`),
+    db.prepare(`SELECT ${personColumns(user)} FROM people WHERE ${inScope(user)} ORDER BY name COLLATE NOCASE`),
     db.prepare('SELECT * FROM tiers ORDER BY sort_order'),
+    db.prepare('SELECT name FROM units WHERE area_id = ? AND (?2 IS NULL OR id = ?2) ORDER BY name').bind(user.area.id, user.unit_id),
   ]);
-  return json({ people: people.results.map(personFor(user)), tiers: tiers.results });
+  return json({ people: people.results.map(personFor(user)), tiers: tiers.results, units: units.results.map((u) => u.name) });
 });
 
-async function phoneClash(db, phone, id, allowed) {
+// Only within the area, and without saying who it is when that is someone they do not see.
+async function phoneClash(db, user, phone, id, allowed) {
   if (!phone || allowed) return;
-  const other = await db.prepare('SELECT name FROM people WHERE phone = ? AND id <> ? LIMIT 1').bind(phone, id).first();
-  if (other) fail(409, `${other.name} already has this phone number.`);
+  const other = await db.prepare(`SELECT name, ${inScope(user)} AS seen FROM people WHERE phone = ? AND id <> ? AND area_id = ? ORDER BY seen DESC LIMIT 1`).bind(phone, id, user.area.id).first();
+  if (other) fail(409, `${other.seen ? other.name : 'Someone in another unit'} already has this phone number.`);
 }
+// A number can only log one person in, whichever area they are in.
+async function loginClash(db, user, phone, id) {
+  const other = await db.prepare(`SELECT name, ${inScope(user)} AS seen FROM people WHERE phone = ? AND can_login = 1 AND id <> ?`).bind(phone, id).first();
+  if (other) fail(409, `${other.seen ? other.name : 'Someone else'} already logs in with this phone number.`);
+}
+// A new person gets the highest number + 1. Made-up people have numbers of their own, so they leave no gap in the real ones.
+const NEXT_ID = (isTest) => `(SELECT COALESCE(MAX(id), ${isTest ? TEST_IDS : 0}) + 1 FROM people WHERE id ${isTest ? '>' : '<='} ${TEST_IDS})`;
 
 route('POST', '/people', 'people.write', async ({ db, user, body }) => {
-  const p = await readPerson(db, body);
-  await phoneClash(db, p.phone, 0, body.allow_duplicate);
+  const p = await readPerson(db, user, body);
+  await phoneClash(db, user, p.phone, 0, body.allow_duplicate);
   const cols = Object.keys(p);
   const { id } = await db.prepare(
-    `INSERT INTO people (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')}) RETURNING id`
-  ).bind(...Object.values(p)).first();
+    `INSERT INTO people (id, area_id, ${cols.join(', ')}) VALUES (${NEXT_ID(user.area.is_test)}, ?, ${cols.map(() => '?').join(', ')}) RETURNING id`
+  ).bind(user.area.id, ...Object.values(p)).first();
   return json(await readBack(db, user, id), 201);
 });
 
 route('PUT', '/people/:id', 'people.write', async ({ db, user, body, ids }) => {
-  const before = await db.prepare(`SELECT ${DETAIL_COLUMNS} FROM people WHERE id = ?`).bind(ids[0]).first() || fail(404, 'That person is no longer in the register.');
-  const p = await readPerson(db, body);
+  const before = await findPerson(db, user, ids[0]);
+  const p = await readPerson(db, user, body);
   const conflicts = merge(p, before, body._base);
   if (p.tier !== HERE_FOR_NOW) p.available_until = null;
   if (before.can_login && !p.phone) fail(400, 'This person logs in with their phone number, so it cannot be empty.');
+  const guarded = before.can_login && !mayManage(user, before), moves = p.unit !== before.unit;
   // The number is what they log in with, so changing it could lock them out.
-  if (before.can_login && !user.is_admin && p.phone !== before.phone) fail(403, 'This person logs in with their phone number, so only an admin can change it.');
-  if (p.phone !== before.phone) await phoneClash(db, p.phone, ids[0], body.allow_duplicate && !before.can_login);
-  await db.prepare(`UPDATE people SET ${Object.keys(p).map((c) => `${c} = ?`).join(', ')} WHERE id = ?`).bind(...Object.values(p), ids[0]).run();
+  if (guarded && p.phone !== before.phone) fail(403, 'This person logs in with their phone number, so only an admin can change it.');
+  // A unit role is for the unit they are in, so it ends when they move to another.
+  const ends = moves && !!before.role?.startsWith('unit_');
+  if (ends && guarded) fail(403, 'This person has a role in their unit, so only an admin can move them.');
+  if (p.phone !== before.phone) {
+    if (before.can_login) await loginClash(db, user, p.phone, ids[0]);
+    await phoneClash(db, user, p.phone, ids[0], body.allow_duplicate && !before.can_login);
+  }
+  await db.prepare(`UPDATE people SET ${Object.keys(p).map((c) => `${c} = ?`).join(', ')}${ends ? ', role = NULL' : ''} WHERE id = ?`).bind(...Object.values(p), ids[0]).run();
   const row = await readBack(db, user, ids[0]);
-  return json(conflicts.length ? { ...row, conflicts } : row);
+  return json({ ...row, ...(conflicts.length && { conflicts }), ...(ends && { role_ended: true }) });
 });
 
 route('DELETE', '/people/:id', 'people.write', async ({ db, user, ids }) => {
   if (ids[0] === user.id) fail(400, 'You cannot delete yourself.');
-  if (!user.is_admin && (await db.prepare('SELECT can_login FROM people WHERE id = ?').bind(ids[0]).first())?.can_login) fail(403, 'This person has a login, so only an admin can delete them.');
+  const person = await findPerson(db, user, ids[0]);
+  if (person.can_login && !mayManage(user, person)) fail(403, 'This person has a login, so only an admin can delete them.');
   await db.prepare('DELETE FROM people WHERE id = ?').bind(ids[0]).run();
   return json({ ok: true });
 });
 
-// Admins only. Leaving a part out keeps it as it is; without a login there is no access to keep.
-route('PUT', '/people/:id/access', 'admin', async ({ db, user, body, ids }) => {
-  const id = ids[0];
+// To a unit of another area. What was recorded about them stays, but any role, access and call list ends.
+route('PUT', '/people/:id/area', 'top', async ({ db, user, body, ids }) => {
+  const person = await findPerson(db, user, ids[0]);
+  const to = await db.prepare('SELECT id, name, is_test FROM areas WHERE id = ?').bind(Number(body.area_id) || 0).first() || fail(400, 'Choose an area.');
+  if (to.id === user.area.id) fail(400, 'They are already in this area.');
+  if (to.is_test !== user.area.is_test) fail(400, 'Real and made-up people are kept apart, so nobody can be moved into or out of a test area.');
+  if (person.is_admin) fail(400, 'Top admins cannot be moved. Change their role first.');
+  const unit = await readUnit(db, { area: to, unit: null }, body.unit);
+  await db.batch([
+    db.prepare("UPDATE people SET area_id = ?, unit = ?, role = NULL, people_access = 'none', programs_access = 'none', posters = 0 WHERE id = ?").bind(to.id, unit, person.id),
+    db.prepare('DELETE FROM program_editors WHERE person_id = ?').bind(person.id),
+    db.prepare('UPDATE entries SET caller_id = NULL WHERE caller_id = ? AND program_id IN (SELECT id FROM programs WHERE ended_at IS NULL)').bind(person.id),
+  ]);
+  return json({ ok: true });
+});
+
+// role is top, one of ROLES, custom (then the levels count) or caller (nothing but their own list).
+// Leaving a part out keeps it as it is; without a login there is no access to keep.
+route('PUT', '/people/:id/access', 'logins', async ({ db, user, body, ids }) => {
+  const id = ids[0], person = await findPerson(db, user, id);
+  if (!mayManage(user, person)) fail(403, 'You cannot change this person\'s access. Ask someone who runs the area.');
+  let was = person.is_admin ? 'top' : person.role || 'custom';
   const canLogin = body.can_login ? 1 : 0;
-  const isAdmin = canLogin && body.is_admin ? 1 : 0;
-  if (id === user.id && !(canLogin && isAdmin)) fail(400, 'You cannot remove your own access. Ask another admin.');
-  const person = await db.prepare('SELECT phone, password_hash, people_access, programs_access, posters FROM people WHERE id = ?').bind(id).first() || fail(404, 'That person is no longer in the register.');
+  const levels = ['people_access', 'programs_access', 'program_ids', 'posters'].some((k) => k in body);
+  let role = !canLogin ? 'caller' : oneOf(body.role, ['top', ...ROLES, 'custom', 'caller'], 'Role') || (body.is_admin ? 'top' : 'is_admin' in body || levels ? 'custom' : was);
+  // Without the right to choose levels there is nothing to choose: they stay without any.
+  if (role === 'custom' && !user.gives.includes('custom')) role = was = 'caller';
+  if (id === user.id && role !== was) fail(400, 'You cannot change your own role. Ask another admin.');
+  if (role === 'top' && user.role === 'top' && user.area.is_test) fail(400, 'Someone made up cannot be a top admin, because that opens every area.');
+  if (role !== 'caller' && role !== was && !user.gives.includes(role)) fail(403, 'You cannot give this role.');
   if (canLogin) {
     if (!person.phone) fail(400, 'Add a phone number first. It is what they log in with.');
-    const other = await db.prepare('SELECT name FROM people WHERE phone = ? AND can_login = 1 AND id <> ?').bind(person.phone, id).first();
-    if (other) fail(409, `${other.name} already logs in with this phone number.`);
+    await loginClash(db, user, person.phone, id);
     if (!person.password_hash && !body.password) fail(400, 'Set a starting password.');
   }
-  const hash = body.password ? await hashPassword(checkPassword(body.password)) : null;
-  // An admin needs no levels of their own; if they stop being one, they start again from none.
-  const level = (key, label) => (!canLogin || isAdmin ? 'none' : oneOf(body[key], LEVELS, label) || person[key]);
+  const hash = body.password ? await hashPassword(checkPassword(body.password)) : null, custom = role === 'custom';
+  const level = (key, label) => (!custom ? 'none' : oneOf(body[key], LEVELS, label) || person[key]);
   const [peopleAccess, programsAccess] = [level('people_access', 'Access to people'), level('programs_access', 'Access to programs')];
-  const posters = !canLogin || isAdmin ? 0 : 'posters' in body ? (body.posters ? 1 : 0) : person.posters;
+  const posters = !custom ? 0 : 'posters' in body ? (body.posters ? 1 : 0) : person.posters;
   const changes = [
-    db.prepare('UPDATE people SET can_login = ?, is_admin = ?, password_hash = COALESCE(?, password_hash), people_access = ?, programs_access = ?, posters = ? WHERE id = ?')
-      .bind(canLogin, isAdmin, hash, peopleAccess, programsAccess, posters, id),
+    db.prepare('UPDATE people SET can_login = ?, is_admin = ?, role = ?, password_hash = COALESCE(?, password_hash), people_access = ?, programs_access = ?, posters = ? WHERE id = ?')
+      .bind(canLogin, role === 'top' ? 1 : 0, ROLES.includes(role) ? role : null, hash, peopleAccess, programsAccess, posters, id),
   ];
   // Picking programs only means something for someone who may not change all of them.
-  const none = !canLogin || isAdmin || programsAccess === 'write';
+  const none = !custom || programsAccess === 'write';
   if (none || Array.isArray(body.program_ids)) {
     changes.push(db.prepare('DELETE FROM program_editors WHERE person_id = ?').bind(id));
-    if (!none) changes.push(db.prepare('INSERT INTO program_editors (person_id, program_id) SELECT ?1, id FROM programs WHERE id IN (SELECT value FROM json_each(?2))')
-      .bind(id, JSON.stringify(body.program_ids.filter(Number.isInteger))));
+    if (!none) changes.push(db.prepare('INSERT INTO program_editors (person_id, program_id) SELECT ?1, id FROM programs WHERE area_id = ?3 AND id IN (SELECT value FROM json_each(?2))')
+      .bind(id, JSON.stringify(body.program_ids.filter(Number.isInteger)), user.area.id));
   }
   if ((!canLogin || hash) && id !== user.id) changes.push(db.prepare('DELETE FROM sessions WHERE person_id = ?').bind(id));
   await db.batch(changes);
@@ -343,23 +356,119 @@ route('PUT', '/people/:id/access', 'admin', async ({ db, user, body, ids }) => {
 
 // Only in the programs the one asking may see.
 route('GET', '/people/:id/history', 'people.read', async ({ db, user, ids }) => {
+  const person = await findPerson(db, user, ids[0]);
   const { results } = await db.prepare(
-    `SELECT g.id, g.name, g.date, COALESCE(e.status, 'new') AS status, e.follow_up_at, c.name AS caller
+    `SELECT g.id, g.name, g.date, g.area_id, g.unit, e.status, e.follow_up_at, c.name AS caller
      FROM programs g LEFT JOIN entries e ON e.program_id = g.id AND e.person_id = ?1
-     LEFT JOIN people c ON c.id = e.caller_id WHERE g.planned = 0
-       AND (?2 OR g.id IN (SELECT value FROM json_each(?3))) ORDER BY g.date IS NULL, g.date DESC, g.id DESC`
-  ).bind(ids[0], mayPrograms(user, 'read') ? 1 : 0, JSON.stringify(user.program_ids)).all();
-  return json(results);
+     LEFT JOIN people c ON c.id = e.caller_id WHERE g.planned = 0 ORDER BY g.date IS NULL, g.date DESC, g.id DESC`
+  ).bind(ids[0]).all();
+  // Theirs are the ones for everyone in their unit or area, and any they were in before they moved.
+  return json(results.filter((g) => levelOf(user, g) !== 'none' && (g.status || g.unit === null || g.unit === person.unit))
+    .map(({ area_id, unit, ...g }) => ({ ...g, status: g.status || 'new' })));
+});
+
+// ----- areas and units -----
+
+const areaName = (body) => text(body.name, 60) || fail(400, 'Enter a name.');
+const listAreas = async (db) => (await db.prepare(`SELECT a.id, a.name, a.is_test, (SELECT COUNT(*) FROM units u WHERE u.area_id = a.id) AS units, (SELECT COUNT(*) FROM people p WHERE p.area_id = a.id) AS people,
+  (SELECT COUNT(*) FROM programs g WHERE g.area_id = a.id) AS programs FROM areas a ORDER BY a.is_test, a.name`).all()).results;
+const DUTIES = ['Convenor', 'Food', 'Delegation', 'Media'];
+
+route('GET', '/areas', 'top', async ({ db }) => json(await listAreas(db)));
+
+// Switches the area someone at the top level is looking at, on this device.
+route('PUT', '/area', 'top', async ({ req, db, body }) => {
+  const area = await db.prepare('SELECT id FROM areas WHERE id = ?').bind(Number(body.area_id) || 0).first() || fail(404, 'That area no longer exists.');
+  await db.prepare('UPDATE sessions SET area_id = ? WHERE token_hash = ?').bind(area.id, await sha256(readToken(req))).run();
+  return json({ user: await currentUser(req, db) });
+});
+
+// A new area starts empty. A test area comes with made-up units, people and programs.
+route('POST', '/areas', 'top', async ({ db, body }) => {
+  const name = areaName(body), test = body.is_test ? 1 : 0;
+  const { id } = await db.prepare('INSERT INTO areas (name, is_test) VALUES (?, ?) RETURNING id').bind(name, test).first().catch((e) => nameTaken(e, name));
+  const rows = [['INSERT INTO responsibilities (area_id, name, sort_order) SELECT ?, value, key + 1 FROM json_each(?)', [id, JSON.stringify(DUTIES)]]];
+  if (test) {
+    const { last } = await db.prepare(`SELECT ${NEXT_ID(true)} - 1 AS last`).first();
+    rows.push(...exampleArea(id, last, Date.now()));
+  }
+  await db.batch(rows.map(([sql, args]) => db.prepare(sql).bind(...args)));
+  return json({ id, areas: await listAreas(db) }, 201);
+});
+
+route('PUT', '/areas/:id', 'top', async ({ db, body, ids }) => {
+  const name = areaName(body);
+  const row = await db.prepare('UPDATE areas SET name = ? WHERE id = ? RETURNING id').bind(name, ids[0]).first().catch((e) => nameTaken(e, name));
+  if (!row) fail(404, 'That area no longer exists.');
+  return json({ areas: await listAreas(db) });
+});
+
+// Only an area with nobody and nothing in it, or a test area with everything in it.
+route('DELETE', '/areas/:id', 'top', async ({ db, ids }) => {
+  const [id] = ids, area = (await listAreas(db)).find((a) => a.id === id) || fail(404, 'That area no longer exists.');
+  if (!area.is_test && (area.people || area.programs)) fail(400, 'This area still has people or programs, so it cannot be deleted.');
+  if (await db.prepare('SELECT 1 AS x FROM people WHERE area_id = ? AND is_admin = 1').bind(id).first()) fail(400, 'A top admin belongs to this area, so it cannot be deleted.');
+  await db.batch([
+    ...['posters', 'poster_images', 'programs', 'people', 'responsibilities', 'units'].map((t) => db.prepare(`DELETE FROM ${t} WHERE area_id = ?`).bind(id)),
+    db.prepare('DELETE FROM settings WHERE key = ?').bind(`term:${id}`),
+    db.prepare('DELETE FROM areas WHERE id = ?').bind(id),
+  ]);
+  return json({ areas: await listAreas(db) });
+});
+
+const listUnits = async (db, areaId) => (await db.prepare(`SELECT u.id, u.name, (SELECT COUNT(*) FROM people p WHERE p.area_id = u.area_id AND p.unit = u.name) AS people,
+  (SELECT COUNT(*) FROM programs g WHERE g.area_id = u.area_id AND g.unit = u.name) AS programs FROM units u WHERE u.area_id = ? ORDER BY u.name`).bind(areaId).all()).results;
+const findUnit = async (db, user, id) => await db.prepare('SELECT id, name FROM units WHERE id = ? AND area_id = ?').bind(id, user.area.id).first() || fail(404, 'That unit no longer exists.');
+
+route('GET', '/units', 'area', async ({ db, user }) => json(await listUnits(db, user.area.id)));
+// The units another area has, to move someone there.
+route('GET', '/areas/:id/units', 'top', async ({ db, ids }) => json(await listUnits(db, ids[0])));
+
+route('POST', '/units', 'area', async ({ db, user, body }) => {
+  const name = areaName(body);
+  await db.prepare('INSERT INTO units (area_id, name) VALUES (?, ?)').bind(user.area.id, name).run().catch((e) => nameTaken(e, name));
+  return json(await listUnits(db, user.area.id), 201);
+});
+
+route('PUT', '/units/:id', 'area', async ({ db, user, body, ids }) => {
+  const name = areaName(body), unit = await findUnit(db, user, ids[0]);
+  await db.batch([
+    db.prepare('UPDATE units SET name = ? WHERE id = ?').bind(name, unit.id),
+    ...['people', 'programs', 'posters', 'poster_images'].map((t) => db.prepare(`UPDATE ${t} SET unit = ? WHERE area_id = ? AND unit = ?`).bind(name, user.area.id, unit.name)),
+  ]).catch((e) => nameTaken(e, name));
+  return json(await listUnits(db, user.area.id));
+});
+
+// Only an empty one. Its posters stay with the area.
+route('DELETE', '/units/:id', 'area', async ({ db, user, ids }) => {
+  const unit = await findUnit(db, user, ids[0]), { people, programs } = (await listUnits(db, user.area.id)).find((u) => u.id === unit.id);
+  if (people || programs) fail(400, 'This unit still has people or programs. Move them to another unit first.');
+  await db.batch([
+    ...['posters', 'poster_images'].map((t) => db.prepare(`UPDATE ${t} SET unit = NULL WHERE area_id = ? AND unit = ?`).bind(user.area.id, unit.name)),
+    db.prepare('DELETE FROM units WHERE id = ?').bind(unit.id),
+  ]);
+  return json(await listUnits(db, user.area.id));
 });
 
 // ----- programs -----
 
-const PROGRAM = `g.id, g.name, g.date, g.alt_date, g.plan_note, g.ended_at, g.planned, g.dropped_at, g.drop_reason,
+const PROGRAM = `g.id, g.area_id, g.unit, g.name, g.date, g.alt_date, g.plan_note, g.ended_at, g.planned, g.dropped_at, g.drop_reason,
   (SELECT json_group_array(json_object('id', m.id, 'from_date', m.from_date, 'from_alt', m.from_alt, 'to_date', m.to_date, 'to_alt', m.to_alt, 'reason', m.reason, 'at', m.at,
     'by_name', (SELECT name FROM people WHERE id = m.by_id))) FROM (SELECT * FROM program_moves WHERE program_id = g.id ORDER BY id) m) AS moves`;
-const withMoves = (g) => ({ ...g, moves: JSON.parse(g.moves) });
-const findProgram = async (db, id) =>
-  withMoves(await db.prepare(`SELECT ${PROGRAM} FROM programs g WHERE g.id = ?`).bind(id).first() || fail(404, 'That program no longer exists.'));
+// place is who it is for: a unit, the area, or all areas. level is what the one asking may do with it (see levelOf).
+const shown = (user, { area_id, ...g }) => ({ ...g, moves: JSON.parse(g.moves), place: area_id === null ? 'all' : g.unit === null ? 'area' : 'unit',
+  level: levelOf(user, { ...g, area_id }), deletable: mayPlace(user, area_id, g.unit) && levelOf(user, { ...g, area_id }) === 'write' });
+const findProgram = async (db, user, id) =>
+  shown(user, await db.prepare(`SELECT ${PROGRAM} FROM programs g WHERE g.id = ?`).bind(id).first() || fail(404, 'That program no longer exists.'));
+
+// Who a program is for, as [area_id, unit]. Left out, it stays as it was; a new one is for their unit or area.
+async function readPlace(db, user, body, before) {
+  const place = oneOf(body.place, ['all', 'area', 'unit'], 'Place');
+  const now = !place ? (before ? [before.area_id, before.unit] : [user.area.id, user.unit]) : place === 'all' ? [null, null] : [user.area.id, place === 'unit' ? await readUnit(db, user, body.unit) : null];
+  if (before && now[0] === before.area_id && now[1] === before.unit) return now;
+  if (!mayPlace(user, ...now) || (before && !mayPlace(user, before.area_id, before.unit))) fail(403, 'You do not have access to make this a program there.');
+  return now;
+}
 
 // What records a change of date, or nothing if it is not one: settling on one of the two dates it could be on,
 // or on a day in the month it was planned for, is what was planned.
@@ -370,60 +479,73 @@ function moveOf(db, user, before, [date, alt], reason) {
     .bind(before.id, before.date, before.alt_date, date, alt, text(reason, 500), user.id, stamp(Date.now()))];
 }
 
-route('GET', '/programs', 'programs.read', async ({ db, user }) => {
-  const [programs, counts] = await db.batch([
+route('GET', '/programs', 'programs', async ({ db, user }) => {
+  const [programs, counts, people] = await db.batch([
     db.prepare(`SELECT ${PROGRAM}, EXISTS (SELECT 1 FROM program_reports r WHERE r.program_id = g.id) AS reported,
-      (SELECT COUNT(*) FROM program_photos f WHERE f.program_id = g.id) AS photos FROM programs g ORDER BY g.date IS NULL, g.date DESC, g.id DESC`),
-    db.prepare('SELECT program_id, status, COUNT(*) AS n, COUNT(caller_id) AS assigned FROM entries GROUP BY program_id, status'),
+      (SELECT COUNT(*) FROM program_photos f WHERE f.program_id = g.id) AS photos FROM programs g WHERE g.area_id = ? OR g.area_id IS NULL ORDER BY g.date IS NULL, g.date DESC, g.id DESC`).bind(user.area.id),
+    // mine: whether these are among the people they work with, and in the unit it is for.
+    db.prepare(`SELECT e.program_id, e.status, (${inScope(user, 'p')} AND (g.unit IS NULL OR g.unit = p.unit)) AS mine, COUNT(*) AS n, COUNT(e.caller_id) AS assigned
+      FROM entries e JOIN people p ON p.id = e.person_id JOIN programs g ON g.id = e.program_id GROUP BY e.program_id, e.status, mine`),
+    db.prepare(`SELECT unit, COUNT(*) AS n FROM people WHERE ${inScope(user)} GROUP BY unit`),
   ]);
-  return json(programs.results.filter((g) => mayProgram(user, 'read', g.id)).map((g) => {
-    const mine = counts.results.filter((c) => c.program_id === g.id);
-    return { ...withMoves(g), assigned: mine.reduce((s, c) => s + c.assigned, 0), counts: Object.fromEntries(mine.map((c) => [c.status, c.n])) };
+  return json(programs.results.filter((g) => levelOf(user, g) !== 'none').map((g) => {
+    // The same people as inProgram: theirs, and anyone who was in it and has moved since.
+    const all = seesAll(user, g), mine = counts.results.filter((c) => c.program_id === g.id && (c.mine || (all && c.status !== 'new')));
+    const sum = (list, key = 'n') => list.reduce((s, c) => s + c[key], 0), others = mine.filter((c) => c.status !== 'new');
+    const total = sum(people.results.filter((u) => g.unit === null || u.unit === g.unit)) + sum(mine.filter((c) => !c.mine)), by = {};
+    for (const c of others) by[c.status] = (by[c.status] || 0) + c.n;
+    // Most people have no entry until something is recorded, so whoever is left over is new.
+    return { ...shown(user, g), total, assigned: sum(mine, 'assigned'), counts: { ...by, new: total - sum(others) } };
   }));
 });
 
-route('POST', '/programs', 'programs.write', async ({ db, body }) => {
-  const { id } = await db.prepare('INSERT INTO programs (name, date, alt_date, plan_note, planned) VALUES (?, ?, ?, ?, ?) RETURNING id')
-    .bind(programName(body), ...readDates(body), text(body.plan_note, 500), body.planned ? 1 : 0).first();
-  return json(await findProgram(db, id), 201);
+route('POST', '/programs', 'programs.create', async ({ db, user, body }) => {
+  const name = programName(body), place = await readPlace(db, user, body);
+  const { id } = await db.prepare('INSERT INTO programs (name, date, alt_date, plan_note, planned, area_id, unit) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id')
+    .bind(name, ...readDates(body), text(body.plan_note, 500), body.planned ? 1 : 0, ...place).first();
+  return json(await findProgram(db, user, id), 201);
 });
 
 // A new date is recorded as a change, unless it only corrects a mistake.
-route('PUT', '/programs/:id', 'program.write', async ({ db, user, body, ids }) => {
-  const [name, dates, before] = [programName(body), readDates(body), await findProgram(db, ids[0])];
+route('PUT', '/programs/:id', 'program.write', async ({ db, user, body, ids, program }) => {
+  const [name, dates, before, place] = [programName(body), readDates(body), await findProgram(db, user, ids[0]), await readPlace(db, user, body, program)];
   await db.batch([
-    db.prepare('UPDATE programs SET name = ?, date = ?, alt_date = ?, plan_note = ? WHERE id = ?').bind(name, ...dates, 'plan_note' in body ? text(body.plan_note, 500) : before.plan_note, ids[0]),
+    db.prepare('UPDATE programs SET name = ?, date = ?, alt_date = ?, plan_note = ?, area_id = ?, unit = ? WHERE id = ?').bind(name, ...dates, 'plan_note' in body ? text(body.plan_note, 500) : before.plan_note, ...place, ids[0]),
     ...(body.correction ? [] : moveOf(db, user, before, dates, body.reason)),
   ]);
-  return json(await findProgram(db, ids[0]));
+  return json(await findProgram(db, user, ids[0]));
 });
 
 // Takes back a change of date that was recorded by mistake. The date itself stays as it is now.
-route('DELETE', '/programs/:id/moves/:move', 'program.write', async ({ db, ids }) => {
+route('DELETE', '/programs/:id/moves/:move', 'program.write', async ({ db, user, ids }) => {
   await db.prepare('DELETE FROM program_moves WHERE program_id = ? AND id = ?').bind(...ids).run();
-  return json(await findProgram(db, ids[0]));
+  return json(await findProgram(db, user, ids[0]));
 });
 
-route('DELETE', '/programs/:id', 'programs.write', async ({ db, ids }) => {
+route('DELETE', '/programs/:id', 'program.delete', async ({ db, ids }) => {
   await db.prepare('DELETE FROM programs WHERE id = ?').bind(ids[0]).run();
   return json({ ok: true });
 });
 
-route('GET', '/programs/:id', 'program.read', async ({ db, ids }) => {
-  return json({ ...(await findProgram(db, ids[0])), ...(await snapshot(db, ids[0])) });
+route('GET', '/programs/:id', 'program.see', async ({ db, user, ids, program }) => {
+  const shot = await snapshot(db, user, program);
+  return json({ ...(await findProgram(db, user, ids[0])), ...shot, names: await namesOf(db, user, shot.entries.flatMap((e) => [e.status !== 'new' && e.person_id, e.caller_id])) });
 });
 
+// Names on a program of people outside those they work with: a caller from elsewhere, or someone who has moved.
+const namesOf = async (db, user, ids) => (await db.prepare(`SELECT id, name, unit, type FROM people WHERE id IN (SELECT value FROM json_each(?)) AND NOT ${inScope(user)}`)
+  .bind(JSON.stringify([...new Set(ids)].filter(Number.isInteger))).all()).results;
+
 // Gives these people a caller; caller_id null unassigns.
-route('PUT', '/programs/:id/entries', 'program.write', async ({ db, body, ids }) => {
+route('PUT', '/programs/:id/entries', 'program.record', async ({ db, user, body, ids, program }) => {
   const people = Array.isArray(body.person_ids) ? body.person_ids.filter(Number.isInteger) : [];
   if (!people.length) fail(400, 'Choose at least one person.');
   if (!('caller_id' in body)) fail(400, 'Nothing to change.');
   const caller = body.caller_id === null ? null : Number(body.caller_id);
-  if (!(await db.prepare('SELECT 1 AS x FROM programs WHERE id = ?').bind(ids[0]).first())) fail(404, 'That program no longer exists.');
-  if (caller !== null && !(await db.prepare('SELECT 1 AS x FROM people WHERE id = ?').bind(caller).first())) fail(400, 'That caller is no longer in the register.');
+  if (caller !== null && !(await db.prepare(`SELECT 1 AS x FROM people WHERE id = ? AND ${inScope(user)}`).bind(caller).first())) fail(400, 'That caller is no longer in the register.');
   await db.prepare(
     `INSERT INTO entries (program_id, person_id, caller_id)
-     SELECT ?1, p.id, ?2 FROM people p WHERE p.id IN (SELECT value FROM json_each(?3))
+     SELECT ?1, p.id, ?2 FROM people p WHERE p.id IN (SELECT value FROM json_each(?3)) AND ${inProgram(user, program, 'p')}
      ON CONFLICT (program_id, person_id) DO UPDATE SET caller_id = excluded.caller_id`
   ).bind(ids[0], caller, JSON.stringify(people)).run();
   return json({ ok: true });
@@ -431,18 +553,18 @@ route('PUT', '/programs/:id/entries', 'program.write', async ({ db, body, ids })
 
 // ----- the term -----
 
-route('GET', '/term', 'programs.read', async ({ db }) => {
-  const row = await db.prepare("SELECT value FROM settings WHERE key = 'term'").first();
+route('GET', '/term', 'programs', async ({ db, user }) => {
+  const row = await db.prepare('SELECT value FROM settings WHERE key = ?').bind(`term:${user.area.id}`).first();
   return json(row ? JSON.parse(row.value) : { start: null, end: null });
 });
 
 // Both dates, or neither to clear it.
-route('PUT', '/term', 'programs.write', async ({ db, body }) => {
-  const [start, end] = [text(body.start), text(body.end)];
-  if (!start && !end) { await db.prepare("DELETE FROM settings WHERE key = 'term'").run(); return json({ start: null, end: null }); }
+route('PUT', '/term', 'area.programs', async ({ db, user, body }) => {
+  const [start, end] = [text(body.start), text(body.end)], key = `term:${user.area.id}`;
+  if (!start && !end) { await db.prepare('DELETE FROM settings WHERE key = ?').bind(key).run(); return json({ start: null, end: null }); }
   for (const d of [start, end]) if (!d || !/^\d{4}-\d{2}-\d{2}$/.test(d) || isNaN(Date.parse(d))) fail(400, 'Choose both dates.');
   if (end <= start) fail(400, 'The term has to end after it starts.');
-  await db.prepare("INSERT INTO settings (key, value) VALUES ('term', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value").bind(JSON.stringify({ start, end })).run();
+  await db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value').bind(key, JSON.stringify({ start, end })).run();
   return json({ start, end });
 });
 
@@ -454,7 +576,7 @@ const MAX_PHOTOS = 60;
 // "dropped" is a plan that did not happen. Ending can say which day it was held.
 route('PUT', '/programs/:id/stage', 'program.write', async ({ db, user, body, ids }) => {
   const stage = oneOf(body.stage, ['planned', 'running', 'ended', 'dropped'], 'Stage') || fail(400, 'Nothing to change.');
-  const held = stage === 'ended' ? readDate(body.date) : null, before = await findProgram(db, ids[0]), dropped = stage === 'dropped';
+  const held = stage === 'ended' ? readDate(body.date) : null, before = await findProgram(db, user, ids[0]), dropped = stage === 'dropped';
   if (held && held.length < 10) fail(400, 'Choose the day it was held.');
   if (held > today()) fail(400, 'That day has not come yet.');
   await db.batch([
@@ -463,7 +585,7 @@ route('PUT', '/programs/:id/stage', 'program.write', async ({ db, user, body, id
       .bind(ids[0], stage === 'planned' || dropped ? 1 : 0, stage === 'ended' ? 1 : 0, stamp(Date.now()), dropped ? 1 : 0, dropped ? text(body.reason, 500) : null, held),
     ...(held ? moveOf(db, user, before, [held, null], body.reason) : []),
   ]);
-  return json(await findProgram(db, ids[0]));
+  return json(await findProgram(db, user, ids[0]));
 });
 
 const readReport = (db, programId) => db.prepare(
@@ -471,8 +593,8 @@ const readReport = (db, programId) => db.prepare(
 const listPhotos = async (db, programId) => (await db.prepare(
   'SELECT f.id, f.at, p.name AS by_name FROM program_photos f LEFT JOIN people p ON p.id = f.by_id WHERE f.program_id = ? ORDER BY f.id').bind(programId).all()).results;
 
-route('GET', '/programs/:id/report', 'program.read', async ({ db, ids }) => {
-  const program = await findProgram(db, ids[0]);
+route('GET', '/programs/:id/report', 'program.read', async ({ db, user, ids }) => {
+  const program = await findProgram(db, user, ids[0]);
   const { n } = await db.prepare("SELECT COUNT(*) AS n FROM entries WHERE program_id = ? AND status = 'attended'").bind(ids[0]).first();
   return json({ ...program, attended: n, report: await readReport(db, ids[0]), photos: await listPhotos(db, ids[0]) });
 });
@@ -480,7 +602,6 @@ route('GET', '/programs/:id/report', 'program.read', async ({ db, ids }) => {
 // version is the one the writer started from (0 for a first report). If someone else saved since, nothing is overwritten.
 route('PUT', '/programs/:id/report', 'program.write', async ({ db, user, body, ids }) => {
   const words = text(body.text, 20000) || fail(400, 'Write the report first.');
-  await findProgram(db, ids[0]);
   const saved = await db.prepare(
     `INSERT INTO program_reports (program_id, text, by_id, at) VALUES (?1, ?2, ?3, ?4)
      ON CONFLICT (program_id) DO UPDATE SET text = excluded.text, by_id = excluded.by_id, at = excluded.at, version = version + 1
@@ -501,7 +622,6 @@ function readJpeg(v, max) {
 route('POST', '/programs/:id/photos', 'program.write', async ({ db, user, body, ids }) => {
   const key = /^[0-9a-f-]{36}$/.exec(body.key || '')?.[0] || fail(400, 'Bad request.');
   const full = readJpeg(body.full, 1300000), thumb = readJpeg(body.thumb, 150000);
-  await findProgram(db, ids[0]);
   const added = await db.prepare(
     `INSERT INTO program_photos (program_id, key, full, thumb, by_id, at)
      SELECT ?1, ?2, ?3, ?4, ?5, ?6 WHERE (SELECT COUNT(*) FROM program_photos WHERE program_id = ?1) < ${MAX_PHOTOS}
@@ -513,7 +633,7 @@ route('POST', '/programs/:id/photos', 'program.write', async ({ db, user, body, 
 
 const findPhoto = async (db, user, need, id, columns = '') => {
   const photo = await db.prepare(`SELECT program_id${columns} FROM program_photos WHERE id = ?`).bind(id).first() || fail(404, 'That photo no longer exists.');
-  needProgram(user, need, photo.program_id);
+  await needProgram(db, user, need, photo.program_id);
   return photo;
 };
 
@@ -524,7 +644,7 @@ route('DELETE', '/photos/:id', 'some.write', async ({ db, user, ids }) => {
 });
 
 // A photo never changes, so the device may keep it, but only for the login it was given to: logging out changes the cookie.
-for (const size of ['full', 'thumb']) route('GET', `/photos/:id/${size}`, 'programs.read', async ({ db, user, ids }) => {
+for (const size of ['full', 'thumb']) route('GET', `/photos/:id/${size}`, 'programs', async ({ db, user, ids }) => {
   const photo = await findPhoto(db, user, 'read', ids[0], `, ${size} AS data`);
   return new Response(Uint8Array.fromBase64(photo.data), { headers: {
     'Content-Type': 'image/jpeg', 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'private, max-age=31536000, immutable', Vary: 'Cookie',
@@ -534,63 +654,82 @@ for (const size of ['full', 'thumb']) route('GET', `/photos/:id/${size}`, 'progr
 // ----- posters -----
 // How a poster looks is worked out in the app (public/poster-art.js); here it is only kept.
 
-const POSTER = `p.id, p.name, p.program_id, p.version, p.updated_at, json_extract(p.data, '$.size') AS size, (SELECT name FROM people WHERE id = p.by_id) AS by_name`;
-const findPoster = async (db, id) => {
-  const row = await db.prepare(`SELECT ${POSTER}, p.data FROM posters p WHERE p.id = ?`).bind(id).first() || fail(404, 'That poster no longer exists.');
+// They belong to an area, and to a unit when it is for the unit's program or made by someone who works in one.
+// A unit sees its own; the area sees all of them.
+
+const POSTER = `p.id, p.name, p.program_id, p.unit, p.version, p.updated_at, json_extract(p.data, '$.size') AS size, (SELECT name FROM people WHERE id = p.by_id) AS by_name`;
+const posterScope = (user, p = 'posters') => `(${p}.area_id = ${Number(user.area.id)}${user.unit_id === null ? '' : ` AND ${p}.unit = (SELECT name FROM units WHERE id = ${Number(user.unit_id)})`})`;
+// Logos are for the whole area. A photo is seen by whoever sees a poster it is on, or the place it was added in.
+const imageScope = (user) => `(area_id = ${Number(user.area.id)} AND (kind = 'logo' OR ${posterScope(user, 'poster_images')} OR id IN (SELECT i.value FROM posters p, json_each(p.images) i WHERE ${posterScope(user, 'p')})))`;
+const findPoster = async (db, user, id) => {
+  const row = await db.prepare(`SELECT ${POSTER}, p.data FROM posters p WHERE p.id = ? AND ${posterScope(user, 'p')}`).bind(id).first() || fail(404, 'That poster no longer exists.');
   return { ...row, data: JSON.parse(row.data) };
 };
+// The programs a poster can be for: those they see, or for someone who only makes posters, all of the area's.
+const postersFor = (user, g) => levelOf(user, g) !== 'none' || (!user.role && !!user.posters && (g.area_id === null ? !user.area.is_test : g.area_id === user.area.id));
+// The program and unit to keep with a poster. With no program it stays with the unit it was in.
+async function posterPlace(db, user, programId, unit = null) {
+  const g = programId && await findPlace(db, programId), ok = g && postersFor(user, g);
+  return [ok ? g.id : null, user.unit ?? (ok ? g.unit : unit)];
+}
+// Only pictures they may see: being on a poster is what lets others see them.
+const readImages = async (db, user, images) => JSON.stringify((await db.prepare(`SELECT id FROM poster_images WHERE id IN (SELECT value FROM json_each(?)) AND ${imageScope(user)}`).bind(images).all()).results.map((r) => r.id));
 function readPoster(body) {
   const data = body.data && typeof body.data === 'object' && !Array.isArray(body.data) ? JSON.stringify(body.data) : fail(400, 'Bad request.');
   if (data.length > 60000) fail(400, 'There is too much on this poster to save it.');
   const images = Array.isArray(body.images) ? body.images.filter(Number.isInteger) : [];
-  return [Number.isInteger(body.program_id) ? body.program_id : null, text(body.name) || 'Poster', data, JSON.stringify(images), readJpeg(body.thumb, 200000)];
+  return { program_id: Number.isInteger(body.program_id) ? body.program_id : null, name: text(body.name) || 'Poster', data, images: JSON.stringify(images), thumb: readJpeg(body.thumb, 200000) };
 }
 // Photos nothing uses any more. One is given a day first, as its poster may not have been saved yet.
 const dropUnused = (db) => db.prepare("DELETE FROM poster_images WHERE kind = 'photo' AND at < ? AND id NOT IN (SELECT i.value FROM posters p, json_each(p.images) i)").bind(stamp(Date.now() - 864e5));
 const kept = (data, type) => new Response(Uint8Array.fromBase64(data), { headers: { 'Content-Type': type, 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'private, max-age=31536000, immutable', Vary: 'Cookie' } });
 
-route('GET', '/posters', 'posters', async ({ db }) => {
+route('GET', '/posters', 'posters', async ({ db, user }) => {
   const [posters, programs, logos] = await db.batch([
-    db.prepare(`SELECT ${POSTER} FROM posters p ORDER BY p.updated_at DESC, p.id DESC`),
-    db.prepare('SELECT id, name, date, alt_date, planned, ended_at, dropped_at FROM programs ORDER BY date IS NULL, date DESC, id DESC'),
-    db.prepare("SELECT id, name FROM poster_images WHERE kind = 'logo' ORDER BY id"),
+    db.prepare(`SELECT ${POSTER} FROM posters p WHERE ${posterScope(user, 'p')} ORDER BY p.updated_at DESC, p.id DESC`),
+    db.prepare('SELECT id, name, date, alt_date, planned, ended_at, dropped_at, area_id, unit FROM programs WHERE area_id = ? OR area_id IS NULL ORDER BY date IS NULL, date DESC, id DESC').bind(user.area.id),
+    db.prepare("SELECT id, name FROM poster_images WHERE kind = 'logo' AND area_id = ? ORDER BY id").bind(user.area.id),
   ]);
-  return json({ posters: posters.results, programs: programs.results, logos: logos.results });
+  return json({ posters: posters.results, programs: programs.results.filter((g) => postersFor(user, g)).map(({ area_id, ...g }) => ({ ...g, place: area_id === null ? 'all' : g.unit === null ? 'area' : 'unit', level: levelOf(user, { ...g, area_id }) })), logos: logos.results });
 });
 
 // What a program can fill in on a poster.
-route('GET', '/posters/program/:id', 'posters', async ({ db, ids }) => {
-  const g = await findProgram(db, ids[0]);
+route('GET', '/posters/program/:id', 'posters', async ({ db, user, ids }) => {
+  const place = await findPlace(db, ids[0]);
+  if (!place || !postersFor(user, place)) fail(404, 'That program no longer exists.');
+  const g = await findProgram(db, user, ids[0]);
   return json({ id: g.id, name: g.name, date: g.date, agenda: (await agenda(db, g.id)).map(({ start_time, title, lead }) => ({ start_time, title, lead })) });
 });
 
-route('GET', '/posters/:id', 'posters', async ({ db, ids }) => json(await findPoster(db, ids[0])));
+route('GET', '/posters/:id', 'posters', async ({ db, user, ids }) => json(await findPoster(db, user, ids[0])));
 
 // The small picture for the list. The app asks for it with the poster's version, so it may be kept.
-route('GET', '/posters/:id/thumb', 'posters', async ({ db, ids }) => {
-  const row = await db.prepare('SELECT thumb FROM posters WHERE id = ?').bind(ids[0]).first() || fail(404, 'That poster no longer exists.');
+route('GET', '/posters/:id/thumb', 'posters', async ({ db, user, ids }) => {
+  const row = await db.prepare(`SELECT thumb FROM posters WHERE id = ? AND ${posterScope(user)}`).bind(ids[0]).first() || fail(404, 'That poster no longer exists.');
   return kept(row.thumb, 'image/jpeg');
 });
 
 route('POST', '/posters', 'posters', async ({ db, user, body }) => {
-  const { id } = await db.prepare('INSERT INTO posters (program_id, name, data, images, thumb, by_id, updated_at) VALUES ((SELECT id FROM programs WHERE id = ?), ?, ?, ?, ?, ?, ?) RETURNING id')
-    .bind(...readPoster(body), user.id, stamp(Date.now())).first();
-  return json(await findPoster(db, id), 201);
+  const { program_id, name, data, images, thumb } = readPoster(body), [program, unit] = await posterPlace(db, user, program_id);
+  const { id } = await db.prepare('INSERT INTO posters (program_id, area_id, unit, name, data, images, thumb, by_id, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id')
+    .bind(program, user.area.id, unit, name, data, await readImages(db, user, images), thumb, user.id, stamp(Date.now())).first();
+  return json(await findPoster(db, user, id), 201);
 });
 
 route('PUT', '/posters/:id', 'posters', async ({ db, user, body, ids }) => {
+  const { program_id, name, data, images, thumb } = readPoster(body), before = await findPoster(db, user, ids[0]), [program, unit] = await posterPlace(db, user, program_id, before.unit);
   const [saved] = await db.batch([
-    db.prepare('UPDATE posters SET program_id = (SELECT id FROM programs WHERE id = ?), name = ?, data = ?, images = ?, thumb = ?, by_id = ?, updated_at = ?, version = version + 1 WHERE id = ? AND version = ? RETURNING id')
-      .bind(...readPoster(body), user.id, stamp(Date.now()), ids[0], Number(body.version) || 0),
+    db.prepare('UPDATE posters SET program_id = ?, unit = ?, name = ?, data = ?, images = ?, thumb = ?, by_id = ?, updated_at = ?, version = version + 1 WHERE id = ? AND version = ? RETURNING id')
+      .bind(program, unit, name, data, await readImages(db, user, images), thumb, user.id, stamp(Date.now()), ids[0], Number(body.version) || 0),
     dropUnused(db),
   ]);
-  const now = await findPoster(db, ids[0]);
+  const now = await findPoster(db, user, ids[0]);
   if (!saved.results.length) fail(409, `${now.by_name || 'Someone'} changed this poster meanwhile.`);
   return json(now);
 });
 
-route('DELETE', '/posters/:id', 'posters', async ({ db, ids }) => {
-  await db.batch([db.prepare('DELETE FROM posters WHERE id = ?').bind(ids[0]), dropUnused(db)]);
+route('DELETE', '/posters/:id', 'posters', async ({ db, user, ids }) => {
+  await db.batch([db.prepare(`DELETE FROM posters WHERE id = ? AND ${posterScope(user)}`).bind(ids[0]), dropUnused(db)]);
   return json({ ok: true });
 });
 
@@ -598,88 +737,88 @@ route('POST', '/poster-images', 'posters', async ({ db, user, body }) => {
   const key = /^[0-9a-f-]{36}$/.exec(body.key || '')?.[0] || fail(400, 'Bad request.'), png = typeof body.data === 'string' && body.data.startsWith('iVBORw0KGgo');
   if (png) { try { Uint8Array.fromBase64(body.data); } catch { fail(400, 'That picture could not be used.'); } if (body.data.length > 1500000) fail(400, 'That picture is too large.'); }
   const data = png ? body.data : readJpeg(body.data, 1500000);
-  const row = await db.prepare('INSERT INTO poster_images (key, kind, name, type, data, by_id, at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (key) DO UPDATE SET key = excluded.key RETURNING id, name')
-    .bind(key, body.kind === 'logo' ? 'logo' : 'photo', text(body.name, 80), png ? 'image/png' : 'image/jpeg', data, user.id, stamp(Date.now())).first();
+  const row = await db.prepare('INSERT INTO poster_images (key, kind, name, type, data, by_id, at, area_id, unit) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (key) DO UPDATE SET key = excluded.key RETURNING id, name')
+    .bind(key, body.kind === 'logo' ? 'logo' : 'photo', text(body.name, 80), png ? 'image/png' : 'image/jpeg', data, user.id, stamp(Date.now()), user.area.id, user.unit).first();
   return json(row, 201);
 });
 
-route('GET', '/poster-images/:id', 'posters', async ({ db, ids }) => {
-  const row = await db.prepare('SELECT type, data FROM poster_images WHERE id = ?').bind(ids[0]).first() || fail(404, 'That picture no longer exists.');
+route('GET', '/poster-images/:id', 'posters', async ({ db, user, ids }) => {
+  const row = await db.prepare(`SELECT type, data FROM poster_images WHERE id = ? AND ${imageScope(user)}`).bind(ids[0]).first() || fail(404, 'That picture no longer exists.');
   return kept(row.data, row.type);
 });
 
-// Only logos are deleted by hand. Posters that use it show the organization's name instead.
-route('DELETE', '/poster-images/:id', 'posters', async ({ db, ids }) => {
-  await db.prepare("DELETE FROM poster_images WHERE id = ? AND kind = 'logo'").bind(ids[0]).run();
+// Only logos are deleted by hand, and someone in a unit deletes only their unit's. Posters that use it show the organization's name instead.
+route('DELETE', '/poster-images/:id', 'posters', async ({ db, user, ids }) => {
+  const logo = await db.prepare(`SELECT ${posterScope(user, 'poster_images')} AS own FROM poster_images WHERE id = ? AND kind = 'logo' AND area_id = ?`).bind(ids[0], user.area.id).first();
+  if (logo && !logo.own) fail(403, 'This logo belongs to the whole area, so only the area can delete it.');
+  if (logo) await db.prepare('DELETE FROM poster_images WHERE id = ?').bind(ids[0]).run();
   return json({ ok: true });
 });
 
 // ----- responsibilities -----
 
-const RESPONSIBILITIES = `SELECT r.id, r.name, (SELECT COUNT(*) FROM program_roles x WHERE x.responsibility_id = r.id) AS used
-  FROM responsibilities r ORDER BY r.sort_order, r.id`;
+const responsibilities = async (db, user) => (await db.prepare(`SELECT r.id, r.name, (SELECT COUNT(*) FROM program_roles x WHERE x.responsibility_id = r.id) AS used
+  FROM responsibilities r WHERE r.area_id = ? ORDER BY r.sort_order, r.id`).bind(user.area.id).all()).results;
 const readResponsibility = (body) => text(body.name, 60) || fail(400, 'Enter a name.');
 const nameTaken = (e, name) => (/UNIQUE/i.test(e.message) ? fail(409, `There is already one called ${name}.`) : Promise.reject(e));
 
-route('GET', '/responsibilities', 'programs.read', async ({ db }) => json((await db.prepare(RESPONSIBILITIES).all()).results));
+route('GET', '/responsibilities', 'programs', async ({ db, user }) => json(await responsibilities(db, user)));
 
-// A new one goes to the end of the list.
-route('POST', '/responsibilities', 'programs.write', async ({ db, body }) => {
+// Each area has its own list. A new one goes to the end of it.
+route('POST', '/responsibilities', 'area.programs', async ({ db, user, body }) => {
   const name = readResponsibility(body);
   const row = await db.prepare(
-    'INSERT INTO responsibilities (name, sort_order) VALUES (?, (SELECT COALESCE(MAX(sort_order), 0) + 1 FROM responsibilities)) RETURNING id, name, 0 AS used'
-  ).bind(name).first().catch((e) => nameTaken(e, name));
+    'INSERT INTO responsibilities (area_id, name, sort_order) VALUES (?1, ?2, (SELECT COALESCE(MAX(sort_order), 0) + 1 FROM responsibilities WHERE area_id = ?1)) RETURNING id, name, 0 AS used'
+  ).bind(user.area.id, name).first().catch((e) => nameTaken(e, name));
   return json(row, 201);
 });
 
-route('PUT', '/responsibilities/:id', 'programs.write', async ({ db, body, ids }) => {
+route('PUT', '/responsibilities/:id', 'area.programs', async ({ db, user, body, ids }) => {
   const name = readResponsibility(body);
-  const row = await db.prepare('UPDATE responsibilities SET name = ? WHERE id = ? RETURNING id, name').bind(name, ids[0]).first().catch((e) => nameTaken(e, name));
+  const row = await db.prepare('UPDATE responsibilities SET name = ? WHERE id = ? AND area_id = ? RETURNING id, name').bind(name, ids[0], user.area.id).first().catch((e) => nameTaken(e, name));
   return json(row || fail(404, 'That responsibility no longer exists.'));
 });
 
 // Also takes it away from everyone who had it, in every program.
-route('DELETE', '/responsibilities/:id', 'programs.write', async ({ db, ids }) => {
-  await db.prepare('DELETE FROM responsibilities WHERE id = ?').bind(ids[0]).run();
+route('DELETE', '/responsibilities/:id', 'area.programs', async ({ db, user, ids }) => {
+  await db.prepare('DELETE FROM responsibilities WHERE id = ? AND area_id = ?').bind(ids[0], user.area.id).run();
   return json({ ok: true });
 });
 
-const roles = async (db, programId) =>
-  (await db.prepare('SELECT responsibility_id, person_id FROM program_roles WHERE program_id = ?').bind(programId).all()).results;
-const skipped = async (db, programId) =>
-  (await db.prepare('SELECT responsibility_id FROM program_skips WHERE program_id = ?').bind(programId).all()).results.map((r) => r.responsibility_id);
+// A program for all areas has a team in each of them, from that area's own list.
+const ofArea = 'program_id = ? AND responsibility_id IN (SELECT id FROM responsibilities WHERE area_id = ?)';
+const roles = async (db, user, programId) =>
+  (await db.prepare(`SELECT responsibility_id, person_id FROM program_roles WHERE ${ofArea}`).bind(programId, user.area.id).all()).results;
+const skipped = async (db, user, programId) =>
+  (await db.prepare(`SELECT responsibility_id FROM program_skips WHERE ${ofArea}`).bind(programId, user.area.id).all()).results.map((r) => r.responsibility_id);
 
-route('GET', '/programs/:id/team', 'program.read', async ({ db, ids }) => {
-  return json({ ...(await findProgram(db, ids[0])), responsibilities: (await db.prepare(RESPONSIBILITIES).all()).results, roles: await roles(db, ids[0]), skipped: await skipped(db, ids[0]) });
+route('GET', '/programs/:id/team', 'program.read', async ({ db, user, ids }) => {
+  const has = await roles(db, user, ids[0]);
+  return json({ ...(await findProgram(db, user, ids[0])), responsibilities: await responsibilities(db, user), roles: has, skipped: await skipped(db, user, ids[0]), names: await namesOf(db, user, has.map((r) => r.person_id)) });
 });
 
 // on true gives the person the responsibility in this program, false takes it away.
-route('PUT', '/programs/:id/team', 'program.write', async ({ db, body, ids }) => {
+route('PUT', '/programs/:id/team', 'program.write', async ({ db, user, body, ids, program }) => {
   const found = await db.prepare(
-    'SELECT (SELECT 1 FROM programs WHERE id = ?1) AS program, (SELECT 1 FROM responsibilities WHERE id = ?2) AS responsibility, (SELECT 1 FROM people WHERE id = ?3) AS person'
-  ).bind(ids[0], Number(body.responsibility_id) || 0, Number(body.person_id) || 0).first();
-  if (!found.program) fail(404, 'That program no longer exists.');
+    `SELECT (SELECT 1 FROM responsibilities WHERE id = ?1 AND area_id = ?2) AS responsibility, (SELECT 1 FROM people WHERE id = ?3${body.on ? ` AND ${inProgram(user, program)}` : ''}) AS person`
+  ).bind(Number(body.responsibility_id) || 0, user.area.id, Number(body.person_id) || 0).first();
   if (!found.responsibility) fail(404, 'That responsibility no longer exists.');
   if (!found.person) fail(404, 'That person is no longer in the register.');
   await db.prepare(body.on
     ? 'INSERT OR IGNORE INTO program_roles (program_id, responsibility_id, person_id) VALUES (?, ?, ?)'
     : 'DELETE FROM program_roles WHERE program_id = ? AND responsibility_id = ? AND person_id = ?'
   ).bind(ids[0], body.responsibility_id, body.person_id).run();
-  return json({ roles: await roles(db, ids[0]) });
+  return json({ roles: await roles(db, user, ids[0]) });
 });
 
 // needed false says this program does not need the responsibility; true brings it back.
-route('PUT', '/programs/:id/needed', 'program.write', async ({ db, body, ids }) => {
-  const found = await db.prepare(
-    'SELECT (SELECT 1 FROM programs WHERE id = ?1) AS program, (SELECT 1 FROM responsibilities WHERE id = ?2) AS responsibility'
-  ).bind(ids[0], Number(body.responsibility_id) || 0).first();
-  if (!found.program) fail(404, 'That program no longer exists.');
-  if (!found.responsibility) fail(404, 'That responsibility no longer exists.');
+route('PUT', '/programs/:id/needed', 'program.write', async ({ db, user, body, ids }) => {
+  if (!(await db.prepare('SELECT 1 AS x FROM responsibilities WHERE id = ? AND area_id = ?').bind(Number(body.responsibility_id) || 0, user.area.id).first())) fail(404, 'That responsibility no longer exists.');
   await db.prepare(body.needed
     ? 'DELETE FROM program_skips WHERE program_id = ? AND responsibility_id = ?'
     : 'INSERT OR IGNORE INTO program_skips (program_id, responsibility_id) VALUES (?, ?)'
   ).bind(ids[0], body.responsibility_id).run();
-  return json({ skipped: await skipped(db, ids[0]) });
+  return json({ skipped: await skipped(db, user, ids[0]) });
 });
 
 // ----- agenda -----
@@ -693,14 +832,13 @@ function readAgendaItem(body) {
   return [start, text(body.title, 120) || fail(400, 'Enter what happens.'), text(body.lead, 80), text(body.notes, 500)];
 }
 
-route('GET', '/programs/:id/agenda', 'program.read', async ({ db, ids }) => {
-  return json({ ...(await findProgram(db, ids[0])), items: await agenda(db, ids[0]) });
+route('GET', '/programs/:id/agenda', 'program.see', async ({ db, user, ids }) => {
+  return json({ ...(await findProgram(db, user, ids[0])), items: await agenda(db, ids[0]) });
 });
 
 // A new item goes to the end.
 route('POST', '/programs/:id/agenda', 'program.write', async ({ db, body, ids }) => {
   const item = readAgendaItem(body);
-  if (!(await db.prepare('SELECT 1 FROM programs WHERE id = ?').bind(ids[0]).first())) fail(404, 'That program no longer exists.');
   const { id } = await db.prepare(
     'INSERT INTO agenda_items (program_id, position, start_time, title, lead, notes) VALUES (?1, (SELECT COALESCE(MAX(position), 0) + 1 FROM agenda_items WHERE program_id = ?1), ?2, ?3, ?4, ?5) RETURNING id'
   ).bind(ids[0], ...item).first();
@@ -710,7 +848,7 @@ route('POST', '/programs/:id/agenda', 'program.write', async ({ db, body, ids })
 route('PUT', '/agenda/:id', 'some.write', async ({ db, user, body, ids }) => {
   const [start_time, title, lead, notes] = readAgendaItem(body), next = { start_time, title, lead, notes };
   const before = await db.prepare('SELECT program_id, start_time, title, lead, notes FROM agenda_items WHERE id = ?').bind(ids[0]).first() || fail(404, 'That item is no longer on the agenda.');
-  needProgram(user, 'write', before.program_id);
+  await needProgram(db, user, 'write', before.program_id);
   const conflicts = merge(next, before, body._base);
   await db.prepare('UPDATE agenda_items SET start_time = ?, title = ?, lead = ?, notes = ? WHERE id = ?').bind(next.start_time, next.title, next.lead, next.notes, ids[0]).run();
   return json({ items: await agenda(db, before.program_id), ...(conflicts.length ? { conflicts } : {}) });
@@ -718,7 +856,7 @@ route('PUT', '/agenda/:id', 'some.write', async ({ db, user, body, ids }) => {
 
 route('DELETE', '/agenda/:id', 'some.write', async ({ db, user, ids }) => {
   const gone = await db.prepare('SELECT program_id FROM agenda_items WHERE id = ?').bind(ids[0]).first() || fail(404, 'That item is no longer on the agenda.');
-  needProgram(user, 'write', gone.program_id);
+  await needProgram(db, user, 'write', gone.program_id);
   await db.prepare('DELETE FROM agenda_items WHERE id = ?').bind(ids[0]).run();
   return json({ items: await agenda(db, gone.program_id) });
 });
@@ -765,30 +903,48 @@ function recompute(db, programId, people) {
     : db.prepare(sql).bind(programId);
 }
 
-async function snapshot(db, programId, people) {
-  const only = people ? ' AND v.person_id IN (SELECT value FROM json_each(?2))' : '';
-  const args = people ? [programId, people] : [programId];
+// Their status and history in one program, for those people of it whom the one asking may see.
+// people is a JSON list of person ids; leave it out for all of them.
+async function snapshot(db, user, program, people) {
+  const only = `v.program_id = ?1 AND p.id = v.person_id AND ${people ? 'v.person_id IN (SELECT value FROM json_each(?2))' : inProgram(user, program, 'p')}`;
+  const args = people ? [program.id, people] : [program.id];
   const [entries, events] = await db.batch([
-    db.prepare(`SELECT v.person_id, v.caller_id, v.status, v.follow_up_at FROM entries v WHERE v.program_id = ?1${only}`).bind(...args),
-    db.prepare(`SELECT ${EVENT_COLUMNS} FROM events v LEFT JOIN people b ON b.id = v.by_id WHERE v.program_id = ?1${only} ORDER BY ${BY_TIME}`).bind(...args),
+    db.prepare(`SELECT v.person_id, v.caller_id, v.status, v.follow_up_at FROM entries v, people p WHERE ${only}`).bind(...args),
+    db.prepare(`SELECT ${EVENT_COLUMNS} FROM people p, events v LEFT JOIN people b ON b.id = v.by_id WHERE ${only} ORDER BY ${BY_TIME}`).bind(...args),
   ]);
   return { entries: entries.results, events: events.results };
 }
 
-// Whoever may change the program records for anyone in it. Others only for people assigned to them, until attendance is marked.
+// What someone may do with the follow-up of a program: record for its people whom they see (all), or only for
+// those assigned to them. It is also open to people who may see nothing else of the program.
+async function followUp(db, user, id) {
+  const program = await findPlace(db, id), own = program && (program.area_id === null || program.area_id === user.area.id);
+  if (!own) fail(program || editsSome(user) ? 404 : 403, 'That program no longer exists.');
+  const all = allows(levelOf(user, program), 'record');
+  // ?1 is the program and ?9 the person logged in.
+  const theirs = `(by_id = ?9 AND person_id IN (SELECT person_id FROM entries WHERE program_id = ?1 AND caller_id = ?9 AND status <> 'attended'))`;
+  return { program, all, mayTouch: all ? `(${theirs} OR person_id IN (SELECT id FROM people WHERE ${inProgram(user, program)}))` : theirs };
+}
+
+// Whoever runs the program records for anyone in it, and a unit for its own people. Others only for people assigned to them, until attendance is marked.
 route('POST', '/programs/:id/log', 'user', async ({ db, user, body, ids }) => {
   const kind = oneOf(body.kind, LOGGABLE, 'That choice') || fail(400, 'Choose what happened.');
-  const edits = mayProgram(user, 'write', ids[0]);
-  if (kind === 'attended' && !edits) fail(403, 'You do not have access to mark attendance.');
+  const { program: place, all } = await followUp(db, user, ids[0]);
+  if (kind === 'attended' && !all) fail(403, 'You do not have access to mark attendance.');
   const due = kind === 'later' ? Math.floor(Date.parse(body.follow_up_at) / 1000) * 1000 : null;
   if (Number.isNaN(due)) fail(400, 'Choose when to call back.');
-  const list = Array.isArray(body.person_ids) ? [...new Set(body.person_ids.filter(Number.isInteger))] : [];
-  if (!list.length) fail(400, 'Choose at least one person.');
-  const program = await findProgram(db, ids[0]);
+  const asked = Array.isArray(body.person_ids) ? [...new Set(body.person_ids.filter(Number.isInteger))] : [];
+  if (!asked.length) fail(400, 'Choose at least one person.');
+  const program = await findProgram(db, user, ids[0]);
+  // Anyone deleted meanwhile is left out.
+  const list = (await db.prepare('SELECT id FROM people WHERE id IN (SELECT value FROM json_each(?))').bind(JSON.stringify(asked)).all()).results.map((p) => p.id);
+  if (!list.length) fail(404, 'That person is no longer in the register.');
   // When it happened, as the device recorded it. Anything odd (the future, long ago) counts as now.
   const said = Date.parse(body.at), at = stamp(said > Date.now() - 30 * 864e5 && said < Date.now() + 3e5 ? said : Date.now());
   const people = JSON.stringify(list);
-  if (!edits) {
+  const { n: within } = all ? await db.prepare(`SELECT COUNT(*) AS n FROM people WHERE id IN (SELECT value FROM json_each(?)) AND ${inProgram(user, place)}`).bind(people).first() : { n: 0 };
+  if (within !== list.length) {
+    if (kind === 'attended') fail(403, 'You do not have access to mark attendance for this person.');
     // Something recorded offline before the end still counts, even though it arrives after it.
     if (program.ended_at && at > program.ended_at) fail(403, 'This program has ended.');
     if (program.planned) fail(403, 'This program has not started yet.');
@@ -812,19 +968,17 @@ route('POST', '/programs/:id/log', 'user', async ({ db, user, body, ids }) => {
     ).bind(ids[0], people, kind, due === null ? null : stamp(due), text(body.note, 500), user.id, at),
     recompute(db, ids[0], people),
   ]);
-  return json({ event_ids: added.results.map((r) => r.id), ...(await snapshot(db, ids[0], people)) });
+  return json({ event_ids: added.results.map((r) => r.id), ...(await snapshot(db, user, place, people)) });
 });
 
 // Removes log entries. Someone who only calls can take back only what they recorded themselves.
 route('POST', '/programs/:id/undo', 'user', async ({ db, user, body, ids }) => {
   const list = Array.isArray(body.event_ids) ? body.event_ids.filter(Number.isInteger) : [];
   if (!list.length) fail(400, 'Nothing to remove.');
-  const edits = mayProgram(user, 'write', ids[0]);
-  const own = edits ? '' :
-    ` AND by_id = ?3 AND person_id IN (SELECT person_id FROM entries WHERE program_id = ?1 AND caller_id = ?3 AND status <> 'attended')`;
+  const { program, mayTouch } = await followUp(db, user, ids[0]);
   const [removed] = await db.batch([
-    db.prepare(`DELETE FROM events WHERE program_id = ?1 AND id IN (SELECT value FROM json_each(?2))${own} RETURNING person_id`)
-      .bind(ids[0], JSON.stringify(list), ...(edits ? [] : [user.id])),
+    db.prepare(`DELETE FROM events WHERE program_id = ?1 AND id IN (SELECT value FROM json_each(?2)) AND ${mayTouch.replaceAll('?9', '?3')} RETURNING person_id`)
+      .bind(ids[0], JSON.stringify(list), user.id),
     recompute(db, ids[0]),
   ]);
   if (!removed.results.length) {
@@ -833,18 +987,16 @@ route('POST', '/programs/:id/undo', 'user', async ({ db, user, body, ids }) => {
     if (n) fail(403, 'That can no longer be removed.');
     return json({ entries: [], events: [] });
   }
-  return json(await snapshot(db, ids[0], JSON.stringify([...new Set(removed.results.map((r) => r.person_id))])));
+  return json(await snapshot(db, user, program, JSON.stringify([...new Set(removed.results.map((r) => r.person_id))])));
 });
 
 // Sets or clears the note on a log entry. Someone who only calls can do so on entries they recorded themselves.
 route('POST', '/programs/:id/note', 'user', async ({ db, user, body, ids }) => {
-  const edits = mayProgram(user, 'write', ids[0]);
-  const own = edits ? '' :
-    ` AND by_id = ?4 AND person_id IN (SELECT person_id FROM entries WHERE program_id = ?1 AND caller_id = ?4 AND status <> 'attended')`;
-  const changed = await db.prepare(`UPDATE events SET note = ?3 WHERE program_id = ?1 AND id = ?2${own} RETURNING person_id`)
-    .bind(ids[0], Number(body.event_id) || 0, text(body.note, 500), ...(edits ? [] : [user.id])).first();
+  const { program, mayTouch } = await followUp(db, user, ids[0]);
+  const changed = await db.prepare(`UPDATE events SET note = ?3 WHERE program_id = ?1 AND id = ?2 AND ${mayTouch.replaceAll('?9', '?4')} RETURNING person_id`)
+    .bind(ids[0], Number(body.event_id) || 0, text(body.note, 500), user.id).first();
   if (!changed) fail(403, 'That can no longer be changed.');
-  return json(await snapshot(db, ids[0], JSON.stringify([changed.person_id])));
+  return json(await snapshot(db, user, program, JSON.stringify([changed.person_id])));
 });
 
 // ---------- entry point ----------
@@ -869,15 +1021,16 @@ async function handle(req, env) {
   const user = await currentUser(req, db);
   if (match.access !== 'public' && !user) fail(401, 'Please log in again.');
   const ids = url.pathname.match(match.pattern).slice(1).map(Number);
-  ACCESS[match.access](user, ids);
+  const ctx = { req, env, db, user, body, ids };
+  await ACCESS[match.access](ctx);
   // A change that carries its own id is applied once: a repeat gets the answer the first one got.
   const op = user && req.method !== 'GET' ? /^[0-9a-f-]{36}$/.exec(req.headers.get('X-Op') || '')?.[0] : null;
   if (op) {
     const seen = await db.prepare('SELECT status, body FROM ops WHERE id = ? AND person_id = ?').bind(op, user.id).first();
     if (seen) return new Response(seen.body, { status: seen.status, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } });
   }
-  const res = await match.handler({ req, env, db, user, body, ids });
-  if (user) res.headers.set('X-Access', accessTag(user));
+  const res = await match.handler(ctx);
+  if (user) res.headers.set('X-Access', user.tag);
   if (op && res.ok) {
     await db.prepare('INSERT OR IGNORE INTO ops (id, person_id, status, body) VALUES (?, ?, ?, ?)').bind(op, user.id, res.status, await res.clone().text()).run();
     if (Math.random() < 0.02) await db.prepare("DELETE FROM ops WHERE at < strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-30 days')").run();

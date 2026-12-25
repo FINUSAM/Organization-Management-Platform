@@ -170,12 +170,14 @@ const pickTemplate = (title, note, now, upload) => K.dialog(`${K.dialogHead(titl
 
 const pickProgram = (programs, note) => K.dialog(`${K.dialogHead('Which program is it for?', note)}
   <div class="menu">${[...programs].sort((a, b) => K.STAGE_ORDER[K.stageOf(a)] - K.STAGE_ORDER[K.stageOf(b)]).map((g) =>
-    `<button data-program="${g.id}"><span class="grow">${K.esc(g.name)}</span><span class="muted">${K.dates(g)}</span>${K.icon('next')}</button>`).join('')}<button data-program="0"><span class="grow">Not for a program</span>${K.icon('next')}</button></div>`, (d, close) => {
+    `<button data-program="${g.id}"><span class="grow">${K.esc(g.name)}</span><span class="muted">${[K.esc(K.placeLabel(g)), K.dates(g)].filter(Boolean).join(' · ')}</span>${K.icon('next')}</button>`).join('')}<button data-program="0"><span class="grow">Not for a program</span>${K.icon('next')}</button></div>`, (d, close) => {
   d.querySelector('.menu').onclick = (e) => { const b = e.target.closest('[data-program]'); if (b) close({ id: Number(b.dataset.program) }); };
 });
 
 // ---------- the list ----------
 
+// Whether they can open the program itself. Someone who only makes posters may not.
+const sees = (g) => !!g && g.level !== 'none';
 const card = (p) => `<a href="#/poster/${p.id}"><img src="/api/posters/${p.id}/thumb?v=${p.version}" loading="lazy" alt=""><b>${K.esc(p.name)}</b><small>${K.esc(p.by_name || '')}</small></a>`;
 
 // Every poster, under the program it is for; or with an id, that program's own page of them.
@@ -187,13 +189,13 @@ export async function list(kit, id, current) {
   const one = programs.find((g) => g.id === id), add = '<button class="btn primary" id="new">New poster</button>';
   if (one) {
     const own = posters.filter((p) => p.program_id === id);
-    K.frame(K.can.program(id) ? 'programs' : 'posters', `${K.can.program(id) ? K.programHead(one, 'posters', add) : `<a class="back" href="#/posters">${K.icon('back')}Posters</a><div class="head"><h1>${K.esc(one.name)}</h1>${add}</div>`}
+    K.frame(sees(one) ? 'programs' : 'posters', `${sees(one) ? K.programHead(one, 'posters', add) : `<a class="back" href="#/posters">${K.icon('back')}Posters</a><div class="head"><h1>${K.esc(one.name)}</h1>${add}</div>`}
       ${own.length ? `<div class="posters">${own.map(card).join('')}</div>` : '<p class="empty">No posters for this program yet. Make one with its name, date, time and guests filled in, or upload one you already have.</p>'}`);
   } else {
     // The program with the newest poster comes first.
     const groups = [...new Set(posters.map((p) => p.program_id))].map((g) => [programs.find((x) => x.id === g), posters.filter((p) => p.program_id === g)]);
     K.frame('posters', `<div class="head"><h1>Posters</h1>${add}</div>
-      ${groups.map(([g, own]) => `<section><h3>${g ? `<a href="#/posters/${g.id}">${K.esc(g.name)}</a> <span class="muted">${K.dates(g)}</span>` : 'Not for a program'}</h3><div class="posters">${own.map(card).join('')}</div></section>`).join('')
+      ${groups.map(([g, own]) => `<section><h3>${g ? `<a href="#/posters/${g.id}">${K.esc(g.name)}</a> <span class="muted">${[K.esc(K.placeLabel(g)), K.dates(g)].filter(Boolean).join(' · ')}</span>` : 'Not for a program'}</h3><div class="posters">${own.map(card).join('')}</div></section>`).join('')
       || '<p class="empty">No posters yet. Make one from a template, or upload one you already have.</p>'}`);
   }
   const upload = async (files, program) => {
@@ -232,7 +234,7 @@ export async function list(kit, id, current) {
 
 function finished(id, saved, programs) {
   const { $, esc, icon } = K, src = () => `/api/poster-images/${saved.data.upload.id}`;
-  const home = () => (saved.program_id && K.can.program(saved.program_id) ? `#/posters/${saved.program_id}` : '#/posters'), forName = () => programs.find((g) => g.id === saved.program_id)?.name;
+  const home = () => (sees(programs.find((g) => g.id === saved.program_id)) ? `#/posters/${saved.program_id}` : '#/posters'), forName = () => programs.find((g) => g.id === saved.program_id)?.name;
   K.frame(home() === '#/posters' ? 'posters' : 'programs', `<div class="finished"><div class="head"><a class="back" href="${home()}">${icon('back')}Posters</a><button class="btn square" id="more" aria-label="More">${icon('more')}</button>${navigator.canShare ? '<button class="btn" id="share">Share</button>' : ''}<button class="btn primary" id="get">Download</button></div>
     <p class="small muted">${esc([saved.name, forName() !== saved.name && forName(), 'Uploaded'].filter(Boolean).join(' · '))}</p>
     <img src="${src()}" alt="${esc(saved.name)}"></div>`);
@@ -283,8 +285,8 @@ export async function editor(kit, id, current) {
   let tab = K.recall('poster-tab')?.tab || 'text', sel = null, hits = [], images = {}, styling = null;
   const past = [], kept = new Set(usedImages(p)); // photos taken off stay on the server while this is open, so Undo can bring them back
 
-  const home = () => (program && K.can.program(program) ? `#/posters/${program}` : '#/posters'), forName = () => all.programs.find((g) => g.id === program)?.name;
-  K.frame(program && K.can.program(program) ? 'programs' : 'posters', `<div class="editor"><div class="stage"><div class="head"><a class="back" id="home" href="${home()}">${icon('back')}Posters</a>
+  const opens = () => sees(all.programs.find((g) => g.id === program)), home = () => (opens() ? `#/posters/${program}` : '#/posters'), forName = () => all.programs.find((g) => g.id === program)?.name;
+  K.frame(opens() ? 'programs' : 'posters', `<div class="editor"><div class="stage"><div class="head"><a class="back" id="home" href="${home()}">${icon('back')}Posters</a>
       <button class="btn square" id="undo" aria-label="Undo" disabled>${icon('undo')}</button><button class="btn square" id="more" aria-label="More">${icon('more')}</button><button class="btn primary" id="get">Download</button></div>
       <div class="canvas"><div id="board" tabindex="0" role="img" aria-label="The poster. Tap something on it to change it, drag it to move it."><canvas></canvas><div id="sel" hidden></div></div></div>
       <p class="small muted status"><span id="name"></span><span id="saved" role="status"></span></p></div>

@@ -6,9 +6,10 @@ It is built for phones first, with a larger layout on desktop, and runs on Cloud
 
 ## Features
 
+- **Areas and units** — one app for several areas, each with its own units, people and programs, and with leaders for each level. See [Access](#access).
 - **People** — one register of members with unit, type, tier, phone and notes. Search, filter, sort and export it.
-- **Logins and access** — members sign in with their phone number and a password. For each login, choose what they can see and change. See [Access](#access).
-- **Programs** — create a program and every member is added to it automatically. A program goes from planned, to running, to ended.
+- **Logins and access** — members sign in with their phone number and a password. Each login gets a role, such as area admin or unit manager.
+- **Programs** — create a program for the whole area, or for one unit, and everyone it is for is added to it automatically. A program goes from planned, to running, to ended.
 - **Schedule** — list what you plan to do, with a date (or two possible dates) and a note for each. When the day has passed the app asks what happened: done, date changed or not done. The original date and the reason are kept.
 - **Calendar** — a year view of past, current and planned programs. Plan one ahead on a day, or just in a month. Set the start and end of the current term to see how far along it is.
 - **Follow-up** — record what happened with one tap: messaged, called but no answer, will tell later, coming, reconfirmed, not coming, attended. The app works out each person's status from this history.
@@ -20,6 +21,7 @@ It is built for phones first, with a larger layout on desktop, and runs on Cloud
 - **Posters** — make a poster from one of 12 templates, for a program (its name, date, time and guests are filled in) or on its own. Change the words, colors, fonts, photos, background, logos and size, then download or share it. Posters made in another app can be uploaded and kept with the rest. See [Posters](#posters).
 - **Works offline** — keep working without a connection; changes are sent when it is back. See [Working offline](#working-offline).
 - **Overview** — live counts of members by unit, type, tier and status.
+- **Test area** — an area with made-up people and programs, for trying things without touching the real ones.
 - **Export** — download lists as a spreadsheet (.xlsx), or copy them as plain text to share in a chat.
 
 ## Working offline
@@ -28,7 +30,7 @@ The app keeps working without an internet connection.
 
 - **Reading:** pages you have opened are saved on your device and shown again when there is no connection.
 - **Changing:** follow-up entries, caller assignments, responsibilities, the agenda and a person's details can be changed offline. They wait on the device and are sent, in order, when the connection is back.
-- **Needs a connection:** logging in, logins and passwords, adding or deleting people, creating, starting, ending or deleting programs, changing the schedule or the term, submitting a report, adding photos and saving posters. A report you are writing, or a change to a poster you had open, is kept on the device until it can be saved.
+- **Needs a connection:** logging in, logins and passwords, adding or deleting people, creating, starting, ending or deleting programs, switching area, changing areas or units, changing the schedule or the term, submitting a report, adding photos and saving posters. A report you are writing, or a change to a poster you had open, is kept on the device until it can be saved.
 
 When two people change the same thing, these rules decide the result:
 
@@ -43,7 +45,23 @@ A change is never applied twice, even if it has to be sent again.
 
 ## Access
 
-An **admin** can do everything, including giving others a login. For everyone else, an admin chooses:
+The app has three levels: the top level holds the **areas**, an area holds its **units**, and a unit holds its people. Every program belongs to an area or to one unit. The top level can also make a program for all areas.
+
+| Role | People | Programs | Logins |
+| --- | --- | --- | --- |
+| Top admin | Everyone, in every area | All | Gives any role, adds areas |
+| Area admin | Edit everyone in the area | Edit the area's and its units' | Gives any role in the area, adds units |
+| Area manager | View everyone in the area | Edit the area's, view its units' | No |
+| Unit admin | Edit their unit | Edit their unit's | Gives roles in their unit |
+| Unit manager | View their unit | Edit their unit's | No |
+| Caller only | The people assigned to them | No | No |
+
+- **A unit and its area:** a unit sees the area's programs in its schedule and calendar, and follows up its own people for them. It never sees another unit's people or programs.
+- **Areas are kept apart:** people, programs, reports, posters, the term and the list of responsibilities belong to one area.
+- **Switching area:** a top admin sees one area at a time, and switches with the bar at the top of each page.
+- **Test area:** add one under Account > Areas. Deleting it removes everything in it and nothing else.
+
+For someone who fits none of the roles, choose **Custom** and set each part:
 
 | Part | Choices |
 | --- | --- |
@@ -55,12 +73,13 @@ An **admin** can do everything, including giving others a login. For everyone el
 Good to know:
 
 - Everyone who logs in can follow up the people assigned to them, whatever else they can do.
-- Editing a program covers everything inside it: follow-up, callers, attendance, responsibilities, agenda, report and photos. Creating and deleting programs, the term, and the list of responsibilities need "edit all".
+- Editing a program covers everything inside it: follow-up, callers, attendance, responsibilities, agenda, report and photos. The term and the list of responsibilities belong to the area, so a unit cannot change them.
 - Someone who works on a program but has no access to People sees names and units there, and phone numbers only if they can edit a program. Other details stay hidden.
-- Only admins can change the phone number of someone who logs in, or delete them.
+- Only someone who can give a person their login can change that person's phone number, or delete them.
+- When someone moves to another unit, a role they had in the old one ends.
 - A change in access counts straight away, even if the person has the app open.
 
-The rules live in `ACCESS` in `src/worker.js`. The server checks every request; the screens only hide what it would refuse.
+The rules live in `src/access.js`. The server checks every request; the screens only hide what it would refuse.
 
 ## Posters
 
@@ -118,9 +137,9 @@ You need [Node.js](https://nodejs.org) 20 or newer.
    npm run dev
    ```
 
-6. Open http://localhost:8787. Enter your setup code and the phone number from step 4, and choose a password. You are now the admin.
+6. Open http://localhost:8787. Enter your setup code and the phone number from step 4, and choose a password. You are now the top admin.
 
-The setup code works only once, for the first admin. After that, admins add other logins from the People page.
+The setup code works only once, for the first admin. After that, admins add other logins from the People page. Areas and units are under Account.
 
 Tiers are optional labels for grouping members. None are created by default; add your own to the `tiers` table.
 
@@ -164,7 +183,7 @@ Then add the first person and create the admin login the same way as in "Getting
 
 | Path | What it holds |
 | --- | --- |
-| `src/` | The API: logins, people, programs, follow-up and responsibilities |
+| `src/` | The API (`worker.js`), who may see and change what (`access.js`), and the made-up people of a test area (`example.js`) |
 | `public/` | The screens: one HTML page, one stylesheet, the app script, the offline queue (`offline.js`), a service worker (`sw.js`), and the poster maker (`posters.js`, `poster-art.js`, `qr.js`, `fonts/`) |
 | `migrations/` | Database changes, applied in order |
 | `test/` | API tests |

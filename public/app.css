@@ -551,3 +551,12 @@ section.ask > div { display: grid; gap: .6rem; } section.ask p { display: flex; 
   dialog.large { width: min(60rem, 92vw); } .posters { grid-template-columns: repeat(auto-fill, minmax(12rem, 1fr)); }
   .editor { grid-template-columns: minmax(0, 1fr) 25rem; gap: 2.5rem; align-items: start; } .stage { margin: 0; padding: 0; border: 0; top: 1.5rem; } .side { padding-bottom: 3rem; } .part { scroll-margin: 6rem 0; }
 }
+
+/* which area this is, for whoever can switch; a test area stands out on every page */
+.areabar { display: flex; align-items: center; gap: .5rem; width: 100%; min-height: 2.75rem; padding: 0 .9rem; border: 0; border-radius: .75rem; background: var(--soft); text-align: left; font-size: .9rem; }
+.areabar .grow { flex: 1; min-width: 0; }
+.areabar .icon { width: 1.15rem; height: 1.15rem; }
+.areabar.test { background: light-dark(#fff1d6, #3a2c10); color: light-dark(#6b4300, #f3cf8e); }
+p.areabar { gap: .35rem; }
+.places { width: auto; max-width: 100%; justify-self: start; min-height: 2.75rem; padding-block: .3rem; }
+.nav strong { overflow-wrap: anywhere; }

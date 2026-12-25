@@ -76,30 +76,50 @@ const icon = (name) => `<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"
 
 let me = null;
 
-// What the person logged in may do, as the server told us. The server checks every request itself;
-// this only keeps things off the screen that it would refuse.
+// What the person logged in may do, as the server told us (userFrom in src/access.js). The server checks every
+// request itself; this only keeps things off the screen that it would refuse. What they may do with one
+// program comes with that program, as its level: see, follow, read or write.
 const LEVELS = ['none', 'read', 'write'];
 const atLeast = (have, need) => LEVELS.indexOf(have) >= LEVELS.indexOf(need);
 const can = {
-  people: (need = 'read') => !!me.is_admin || atLeast(me.people_access, need),
-  // Every program, including making new ones, the term and the list of responsibilities.
-  programs: (need = 'read') => !!me.is_admin || atLeast(me.programs_access, need),
-  program: (id, need = 'read') => can.programs(need) || !!me.program_ids?.includes(id),
-  somePrograms: () => can.programs() || !!me.program_ids?.length,
-  posters: () => !!me.posters || can.programs('write') || !!me.program_ids?.length,
-  phones: () => can.people() || can.programs('write') || !!me.program_ids?.length,
+  people: (need = 'read') => atLeast(me.people_access, need),
+  // Making programs, and what an area sets for all of its own: the term and the list of responsibilities.
+  create: () => me.creates.area || !!me.unit,
+  area: () => me.creates.area,
+  somePrograms: () => !!me.role || me.programs_access !== 'none' || me.program_ids.length > 0,
+  posters: () => !!me.posters || me.programs_access === 'write' || me.program_ids.length > 0,
+  phones: () => can.people() || me.programs_access === 'write' || me.program_ids.length > 0,
+  logins: () => me.gives.length > 0,
+  units: () => ['top', 'area_admin'].includes(me.role),
 };
-const mayOpen = (screen, id) => screen === 'calls' || (screen === 'posters' || screen === 'poster' ? can.posters() : (screen === 'logins' ? !!me.is_admin
-  : ['people', 'overview'].includes(screen) ? can.people() : ['programs', 'schedule', 'calendar'].includes(screen) ? can.somePrograms() : can.program(id)));
+const edits = (g) => g.level === 'write';
+// Following up people for it, which a unit does for an area's program.
+const records = (g) => edits(g) || g.level === 'follow';
+const inside = (g) => edits(g) || g.level === 'read';
+const mayOpen = (screen) => screen === 'calls' || (screen === 'posters' || screen === 'poster' ? can.posters() : screen === 'logins' ? can.logins()
+  : ['people', 'overview'].includes(screen) ? can.people() : can.somePrograms());
 const homeScreen = () => (can.somePrograms() ? 'programs' : 'calls');
-// The same short form the server sends with every answer.
-const accessTag = (u) => (u.is_admin ? 'admin' : [u.people_access, u.programs_access, ...(u.program_ids || []), ...(u.posters ? ['posters'] : [])].join(' '));
+// Someone kept on this device by an older version of the app, until the server has answered.
+const complete = (u) => (u.tag ? u : { ...u, tag: 'old', role: u.is_admin ? 'top' : null, unit: null, area: { id: 0, name: 'Cadres' }, program_ids: u.program_ids || [], gives: [],
+  ...(u.is_admin && { people_access: 'write', programs_access: 'write' }), creates: { all: false, units: false, area: !!u.is_admin || u.programs_access === 'write' } });
+
+const ROLES = {
+  top: ['Top admin', 'Everything, in every area.'],
+  area_admin: ['Area admin', 'Everything in the area and all its units: people, programs, logins and units.'],
+  area_manager: ['Area manager', 'Runs the area\'s programs. Sees everyone in the area and the programs of its units, but cannot change them.'],
+  unit_admin: ['Unit admin', 'Everything in their own unit: its people, its programs and its logins. Sees the area\'s programs and follows up their own people for them.'],
+  unit_manager: ['Unit manager', 'Runs their own unit\'s programs. Sees the unit\'s people, but cannot change them. Follows up their own people for the area\'s programs.'],
+  caller: ['Caller only', 'Only follows up the people assigned to them.'],
+  custom: ['Custom', ''],
+};
+const roleOf = (p) => (p.is_admin ? 'top' : p.role || (p.people_access !== 'none' || p.programs_access !== 'none' || p.posters || p.program_ids?.length ? 'custom' : 'caller'));
 // Their access in a few words, for the list of logins and their own account.
 function accessText(p) {
-  if (p.is_admin) return 'Admin';
+  const role = roleOf(p);
+  if (role !== 'custom') return role.startsWith('unit_') ? `${ROLES[role][0]}, ${p.unit}` : ROLES[role][0];
   const n = p.programs_access === 'write' ? 0 : p.program_ids?.length || 0, some = `edit ${n} program${n === 1 ? '' : 's'}`;
   const parts = [{ read: 'view people', write: 'edit people' }[p.people_access], { read: 'view programs', write: 'edit all programs' }[p.programs_access], n && some, p.posters && p.programs_access !== 'write' && !n && 'make posters'].filter(Boolean).join(', ');
-  return parts ? parts[0].toUpperCase() + parts.slice(1) : 'Caller only';
+  return parts[0].toUpperCase() + parts.slice(1);
 }
 
 // What someone had set on a screen (filters, search, sort), who they had open and which screen they were on.
@@ -127,7 +147,7 @@ function reopen(ctx, queue, has, after) {
   if (!was || was.hash !== location.hash || was.program !== ctx.program || !has(was.person) || $('dialog[open]')) return;
   followSheet(ctx, queue(), was.person, null, true).then(after);
 }
-let people = [], tiers = [];
+let people = [], tiers = [], unitNames = null;
 
 // ---------- helpers ----------
 
@@ -148,7 +168,7 @@ async function request(method, path, body, op) {
   setOnline(true);
   offline.clock(res.headers.get('Date'));
   const access = res.headers.get('X-Access');
-  if (access && me && path !== '/me' && access !== accessTag(me)) checkAccess();
+  if (access && me && path !== '/me' && access !== me.tag) checkAccess();
   return { ok: res.ok, status: res.status, data: await res.json().catch(() => ({})) };
 }
 // Asks the server who is logged in and what they may do, and redraws if that is no longer what is on screen.
@@ -163,7 +183,7 @@ async function checkAccess() {
   if (JSON.stringify(r.data.user) === JSON.stringify(me)) return;
   offline.dropSaved();
   me = r.data.user; offline.use(me, KIND_NAMES);
-  people = [];
+  people = []; unitNames = null;
   go();
   toast('What you can see or change has been updated');
 }
@@ -177,7 +197,7 @@ const AT_ONCE = ['log', 'undo', 'note', 'assign', 'team', 'needed', 'agenda-orde
 const WAITED = 4000; // how long a change has to sit unsent before it is worth telling anyone
 let reader = null, changedElsewhere = false;
 async function api(method, path, body) {
-  const get = method === 'GET';
+  const get = method === 'GET', asked = me;
   // While a screen is being drawn from what is kept here, its reads come from the device. The login check never does.
   if (get && reader && path !== '/me') return reader(path);
   const kind = !get && me ? offline.kindOf(method, path) : null, id = kind && crypto.randomUUID();
@@ -213,6 +233,8 @@ async function api(method, path, body) {
   if (res.status === 401 && path !== '/login') loggedOut();
   if (res.status === 403 && me) checkAccess();
   if (!res.ok) throw Object.assign(new Error(data.error || 'Something went wrong.'), { status: res.status });
+  // An answer from before they switched to another area is not kept with that area's pages.
+  if (get && me !== asked) return data;
   if (get && me && path !== '/me') { offline.save(path, data); return offline.overlay(path, data); }
   if (kind) offline.landed(kind, body, data);
   // Anything else that changed the server (a new program, a deleted person) leaves the saved pages behind it.
@@ -299,9 +321,10 @@ function syncDialog() {
 }
 
 // A short message at the bottom, on top of any open dialog. It can carry one action, such as Undo.
+const toastBox = document.getElementById('toast'); // kept hold of, as it moves into whichever dialog is on top
 let toastTimer;
 function toast(msg, action, run) {
-  const el = $('#toast');
+  const el = toastBox;
   ($$('dialog[open]').at(-1) || document.body).append(el);
   el.textContent = msg;
   if (action) {
@@ -318,7 +341,7 @@ const options = (values, selected, blank) =>
   (blank === undefined ? '' : `<option value="">${esc(blank)}</option>`) +
   values.map((v) => { const [val, label] = Array.isArray(v) ? v : [v, v]; return `<option value="${esc(val)}"${val === selected ? ' selected' : ''}>${esc(label)}</option>`; }).join('');
 
-const units = () => [...new Set(people.map((p) => p.unit))].sort();
+const units = () => unitNames || [...new Set(people.map((p) => p.unit))].sort();
 const tierMeaning = (c) => tiers.find((t) => t.code === c)?.meaning || 'No tier yet';
 // Tier T is someone usually away who is here until a date; after it the app moves them back to G.
 const HERE_FOR_NOW = 'T';
@@ -367,7 +390,10 @@ const matches = (p, q) => {
   return !s || p.name.toLowerCase().includes(s) || (digits(s).length > 2 && digits(p.phone).includes(digits(s))) || String(p.id) === s;
 };
 
-async function loadPeople() { ({ people, tiers } = await api('GET', '/people')); }
+async function loadPeople() {
+  const who = me, all = await api('GET', '/people');
+  if (me === who) ({ people, tiers, units: unitNames = null } = all);
+}
 function keepPerson(row) {
   people = [...people.filter((p) => p.id !== row.id), row].sort((a, b) => a.name.localeCompare(b.name));
 }
@@ -397,7 +423,7 @@ function dialog(html, setup, kind = '') {
     const finish = () => {
       if (done) return;
       done = true;
-      if (d.contains($('#toast'))) document.body.append($('#toast'));
+      if (d.contains(toastBox)) document.body.append(toastBox);
       // It is closed and out of the way at once; it stays in the page a moment longer only so it can slide away.
       d.inert = true;
       setTimeout(() => d.remove(), 400);
@@ -432,7 +458,7 @@ function onSubmit(form, fn) {
 function signIn() {
   $$('dialog').forEach((d) => d.close());
   app.innerHTML = `<div class="gate"><form>
-    <div><h1>New Mahe Cadres</h1><p class="muted">Log in to continue</p></div>
+    <div><h1>Cadres</h1><p class="muted">Log in to continue</p></div>
     <label class="field">Phone number<input name="phone" type="tel" autocomplete="username" required></label>
     <label class="field">Password<input name="password" type="password" autocomplete="current-password" required></label>
     <p class="error" role="alert"></p><button class="btn primary">Log in</button>
@@ -451,9 +477,9 @@ function setup() {
 }
 
 function account() {
-  dialog(`${dialogHead(me.name, accessText(me))}
+  dialog(`${dialogHead(me.name, [accessText(me), me.area.name].filter(Boolean).join(' · '))}
     <section><h3>Appearance</h3><div class="switch" role="group" aria-label="Appearance">${[['system', 'System'], ['light', 'Light'], ['dark', 'Dark']].map(([k, label]) => `<button type="button" data-theme="${k}" aria-pressed="${window.theme() === k}">${label}</button>`).join('')}</div></section>
-    ${can.programs('write') ? `<section><h3>Settings</h3><div class="menu"><button data-duties><span class="grow">Responsibilities</span>${icon('next')}</button></div></section>` : ''}<h3>Password</h3>
+    ${can.area() ? `<section><h3>Settings${me.areas?.length > 1 ? ` for ${esc(me.area.name)}` : ''}</h3><div class="menu"><button data-duties><span class="grow">Responsibilities</span>${icon('next')}</button>${can.units() ? `<button data-units><span class="grow">Units</span>${icon('next')}</button>` : ''}${me.areas ? `<button data-areas><span class="grow">Areas</span><span class="muted">${me.areas.length}</span>${icon('next')}</button>` : ''}</div></section>` : ''}<h3>Password</h3>
     <form class="grid2"><label class="field wide">Current password<input name="current" type="password" autocomplete="current-password" required></label>
     <label class="field wide">New password (at least 8 characters)<input name="password" type="password" minlength="8" autocomplete="new-password" required></label>
     <p class="error wide" role="alert"></p><div class="actions wide"><button class="btn" type="button" data-out>Log out</button><button class="btn primary">Change password</button></div></form>`,
@@ -465,7 +491,9 @@ function account() {
       window.setTheme(b.dataset.theme);
       $$('[data-theme]', d).forEach((x) => x.setAttribute('aria-pressed', x === b));
     };
-    if (can.programs('write')) $('[data-duties]', d).onclick = async () => { close(); await responsibilitiesDialog(); if (location.hash.startsWith('#/team/')) go(); };
+    if (can.units()) $('[data-units]', d).onclick = async () => { close(); await unitsDialog(); go(); };
+    if (me.areas) $('[data-areas]', d).onclick = () => { close(); areasDialog(); };
+    if (can.area()) $('[data-duties]', d).onclick = async () => { close(); await responsibilitiesDialog(); if (location.hash.startsWith('#/team/')) go(); };
     $('[data-out]', d).onclick = async () => {
       await sync();
       const n = offline.pending().length;
@@ -476,14 +504,115 @@ function account() {
   });
 }
 
+// ---------- areas and units ----------
+
+// One list with a name on each line, which can be added to, renamed and deleted. note(item) goes under its name;
+// path gives the list, takes new ones, and with an id changes or deletes one. Every answer has the new list in it.
+function namesDialog({ title, about, add, path, listOf, note, warn, extra = '', wire }) {
+  return dialog(`${dialogHead(title, about)}<div class="duties"><p class="muted">Loading…</p></div>
+    <form class="addline"><input name="name" maxlength="60" placeholder="${add}" aria-label="${add}" required><button class="btn primary">Add</button><p class="error" role="alert"></p></form>${extra}`, async (d, close) => {
+    let list = [];
+    const draw = (answer) => {
+      if (answer) list = listOf(answer);
+      $('.duties', d).innerHTML = list.map((x) => `<div class="history"><span><span class="name">${esc(x.name)}</span><br><span class="muted small">${esc(note(x))}</span></span><span class="side"><button class="link" data-rename="${x.id}">Rename</button><button class="link" data-delete="${x.id}">Delete</button></span></div>`).join('') || '<p class="muted">None yet. Add the first one below.</p>';
+      wire?.(d, list, draw, close);
+    };
+    onSubmit($('form', d), async (f) => { draw(await api('POST', path, f)); $('form input', d).value = ''; });
+    $('.duties', d).onclick = async (e) => {
+      const b = e.target.closest('button'); if (!b) return;
+      const x = list.find((i) => i.id === Number(b.dataset.rename || b.dataset.delete));
+      if (b.dataset.rename) { const saved = await nameForm('Rename', x.name, (f) => api('PUT', `${path}/${x.id}`, f)); return saved && draw(saved); }
+      if (!(await confirmDialog(`Delete ${x.name}?`, warn(x), 'Delete'))) return;
+      try { draw(await api('DELETE', `${path}/${x.id}`)); } catch (err) { toast(err.message); }
+    };
+    try { draw(await api('GET', path)); } catch (err) { $('.duties', d).innerHTML = `<p class="error">${esc(err.message)}</p>`; }
+  });
+}
+const holds = (x) => [x.units !== undefined && `${x.units} unit${x.units === 1 ? '' : 's'}`, plural(x.people), `${x.programs} program${x.programs === 1 ? '' : 's'}`].filter(Boolean).join(' · ');
+const unitsDialog = () => namesDialog({ title: 'Units', about: `The units of ${me.area.name}. Renaming one renames it everywhere.`, add: 'Add a unit', path: '/units', listOf: (r) => r, note: holds,
+  warn: () => 'Only a unit with no people and no programs can be deleted.' });
+// The areas, for the top level. A test area comes filled with made-up people, and goes with everything in it.
+async function areasDialog() {
+  await namesDialog({
+    title: 'Areas', about: 'Each area has its own units, people and programs.', add: 'Add an area', path: '/areas', listOf: (r) => r.areas || r, note: (a) => (a.is_test ? 'Test area · ' : '') + holds(a),
+    warn: (a) => (a.is_test ? 'Everything in this test area is deleted: its made-up people, programs and posters. The real areas are not touched.' : 'Only an area with no people and no programs can be deleted.'),
+    extra: '<div data-test hidden><p class="muted small">A test area has made-up units, people and programs, so you can try anything without touching the real ones.</p><p><button class="btn" type="button" data-make>Add a test area</button></p></div>',
+    wire: (d, list, draw) => {
+      refreshMe();
+      $('[data-test]', d).hidden = list.some((a) => a.is_test);
+      $('[data-make]', d).onclick = async (e) => {
+        e.target.disabled = true;
+        try { draw(await api('POST', '/areas', { name: 'Test area', is_test: true })); toast('Test area added'); } catch (err) { toast(err.message); }
+        e.target.disabled = false;
+      };
+    },
+  });
+  go();
+}
+// The list of areas is part of who they are, so it is asked for again when it has changed.
+async function refreshMe() {
+  const was = me, r = await request('GET', '/me').catch(() => null);
+  if (r?.data.user && me === was) { me = r.data.user; offline.use(me, KIND_NAMES); }
+}
+async function pickArea() {
+  const to = await dialog(`${dialogHead('Which area?', 'You see one area at a time.')}<div class="menu">${me.areas.map((a) => `<button data-id="${a.id}"${a.id === me.area.id ? ' aria-current="true"' : ''}><span class="grow">${esc(a.name)}${a.is_test ? '<br><span class="muted small">Made-up people, for trying things</span>' : ''}</span>${a.id === me.area.id ? icon('check') : ''}</button>`).join('')}
+    <button data-id="0"><span class="grow muted">Add or change areas</span>${icon('next')}</button></div>`, (d, close) => { $('.menu', d).onclick = (e) => { const b = e.target.closest('[data-id]'); if (b) close({ id: Number(b.dataset.id) }); }; });
+  if (!to || to.id === me.area.id) return;
+  if (!to.id) return areasDialog();
+  try {
+    // What was changed here has to arrive while this is still the area the server has them in.
+    await sync();
+    if (offline.pending().length) throw new Error('Some changes have not been sent yet. Switch once you are connected and they are.');
+    const { user } = await api('PUT', '/area', { area_id: to.id });
+    offline.dropSaved();
+    me = user; offline.use(me, KIND_NAMES); people = []; unitNames = null;
+    visitHash(`#/${homeScreen()}`);
+    setTimeout(keepForOffline, 1500);
+  } catch (e) { toast(e.message); }
+}
+// Moves someone to a unit of another area. Resolves true once done.
+const moveDialogFor = (p) => dialog(`${dialogHead('Move to another area', p.name)}<form class="grid2">
+    <label class="field">Area<select name="area_id" required>${options(me.areas.filter((a) => a.id !== me.area.id && !a.is_test).map((a) => [a.id, a.name]), undefined, 'Choose…')}</select></label>
+    <label class="field">Unit<select name="unit" required disabled><option value="">Choose the area first</option></select></label>
+    <p class="muted small wide">Their history stays with them. Any role or access they have here ends, and the people they were calling are free for someone else.</p>
+    <p class="error wide" role="alert"></p><div class="actions wide"><button class="btn primary">Move</button></div></form>`, (d, close) => {
+  const unit = $('[name=unit]', d);
+  $('[name=area_id]', d).onchange = async (e) => {
+    const list = e.target.value ? await api('GET', `/areas/${e.target.value}/units`).catch((err) => { toast(err.message); return []; }) : [];
+    unit.innerHTML = options(list.map((u) => u.name), undefined, list.length ? 'Choose…' : 'No units there yet'); unit.disabled = !list.length;
+  };
+  onSubmit($('form', d), async (f) => { await api('PUT', `/people/${p.id}/area`, { area_id: Number(f.area_id), unit: f.unit }); close(true); });
+});
+
+// Who a program is for, said only when it is not what this person would expect.
+const placeLabel = (g) => (g.place === 'all' ? 'All areas' : me.unit ? (g.place === 'area' ? 'Area' : '') : g.place === 'unit' ? g.unit : '');
+// A choice above the programs of whose to show, when there are more than one kind.
+const placeKey = (g) => (g.place === 'unit' ? `unit ${g.unit}` : g.place);
+function placePicker(programs, changed) {
+  const keys = [...new Set(programs.map(placeKey))], order = (k) => ['area', 'all'].indexOf(k) + 1 || 9;
+  let now = recall('place')?.key || '';
+  if (!keys.includes(now)) now = '';
+  return {
+    html: keys.length < 2 ? '' : `<select class="places" id="places" aria-label="Show programs of">${options(keys.sort((a, b) => order(a) - order(b) || a.localeCompare(b)).map((k) => [k, k === 'area' ? 'Whole area' : k === 'all' ? 'All areas' : k.slice(5)]), now, 'All programs')}</select>`,
+    wire() { if ($('#places')) $('#places').onchange = (e) => { now = e.target.value; remember('place', now ? { key: now } : null); changed(); }; },
+    has: (g) => !now || placeKey(g) === now,
+  };
+}
+
 // ---------- frame and routing ----------
 
 const NAV = [['programs', 'Programs', 'programs'], ['calls', 'My calls', 'phone'], ['posters', 'Posters', 'poster'], ['people', 'People', 'people'], ['overview', 'Overview', 'overview']];
 
+// Says which area this is, for whoever can switch, and on every page of a test area.
+const areaBar = () => (me.areas?.length > 1 ? `<button class="areabar${me.area.is_test ? ' test' : ''}" id="area" type="button"><span class="grow"><b>${esc(me.area.name)}</b>${me.area.is_test ? ' · Nothing here is real' : ''}</span>Switch area${icon('swap')}</button>`
+  : me.area.is_test ? `<p class="areabar test"><b>${esc(me.area.name)}</b> · Nothing here is real</p>` : '');
+
 function frame(current, html) {
   const links = NAV.filter(([k]) => mayOpen(k)).map(([k, label, i]) => `<a href="#/${k}"${k === current ? ' aria-current="page"' : ''}>${icon(i)}${label}</a>`).join('');
-  app.innerHTML = `<nav class="nav" aria-label="Main"><strong>New Mahe Cadres</strong>${links}<button data-account>${icon('account')}Account</button></nav><main><button class="syncline" id="sync" type="button" hidden></button>${html}</main>`;
+  app.innerHTML = `<nav class="nav" aria-label="Main"><strong>${esc(me.area.name)}</strong>${links}<button data-account>${icon('account')}Account</button></nav><main>${areaBar()}<button class="syncline" id="sync" type="button" hidden></button>${html}</main>`;
   $('[data-account]').onclick = account;
+  if ($('#area')) $('#area').onclick = pickArea;
+  document.title = me.area.name;
   drawSync();
 }
 
@@ -555,7 +684,7 @@ function wireTools(f, defs, changed) {
 const screens = { programs: programsScreen, schedule: scheduleScreen, calendar: calendarScreen, program: programScreen, team: teamScreen, agenda: agendaScreen, report: reportScreen, calls: callsScreen, people: peopleScreen, logins: loginsScreen, overview: overviewScreen,
   // Making posters needs a good deal of code, so it is only loaded by whoever opens it.
   posters: async (...a) => (await import('./posters.js')).list(kit, ...a), poster: async (...a) => (await import('./posters.js')).editor(kit, ...a) };
-const kit = { $, $$, esc, icon, api, frame: (...a) => frame(...a), dialog, dialogHead, confirmDialog, toast, onSubmit, visitHash: (to) => visitHash(to), remember, recall, dates, stageOf, STAGE_ORDER, keep: offline.save, can, programHead: (...a) => programHead(...a) };
+const kit = { $, $$, esc, icon, api, frame: (...a) => frame(...a), dialog, dialogHead, confirmDialog, toast, onSubmit, visitHash: (to) => visitHash(to), remember, recall, dates, stageOf, STAGE_ORDER, keep: offline.save, placeLabel, programHead: (...a) => programHead(...a) };
 let visit = 0, shown = null, touched = false;
 for (const type of ['pointerdown', 'keydown', 'wheel', 'touchstart']) addEventListener(type, () => { touched = true; }, { capture: true, passive: true });
 const MISSING = Symbol('not saved on this device');
@@ -571,7 +700,7 @@ async function go() {
   if (recall('open', KEEP_PLACE)?.hash !== location.hash) remember('open', null);
   remember('last', { hash: location.hash });
   const [, name = '', id] = location.hash.split('/');
-  const screen = Object.hasOwn(screens, name) && mayOpen(name, Number(id)) ? name : homeScreen();
+  const screen = Object.hasOwn(screens, name) && mayOpen(name) ? name : homeScreen();
   const mine = ++visit, current = () => mine === visit, draw = () => screens[screen](Number(id), current);
   // Reads only what is kept here, and notes what was read so it can be compared with the server's copy.
   const used = new Map();
@@ -654,7 +783,8 @@ async function start() {
 }
 const KIND_NAMES = Object.fromEntries(Object.entries(KIND).map(([k, v]) => [k, v[0]]));
 function enter(user) {
-  me = user;
+  if (!user.tag) offline.dropSaved();
+  me = complete(user);
   offline.use(me, KIND_NAMES);
   app.innerHTML = '';
   // Opened afresh soon after it was last used: carry on from the same screen.
@@ -674,7 +804,7 @@ async function keepForOffline() {
     if (!can.somePrograms()) return;
     const programs = await api('GET', '/programs');
     await api('GET', '/term');
-    for (const g of [...programs].sort((a, b) => STAGE_ORDER[stageOf(a)] - STAGE_ORDER[stageOf(b)]).slice(0, 8)) await Promise.all(['', '/team', '/agenda', '/report'].map((page) => api('GET', `/programs/${g.id}${page}`)));
+    for (const g of [...programs].sort((a, b) => STAGE_ORDER[stageOf(a)] - STAGE_ORDER[stageOf(b)]).slice(0, 8)) await Promise.all(['', '/agenda', ...(inside(g) ? ['/team', '/report'] : [])].map((page) => api('GET', `/programs/${g.id}${page}`)));
   } catch { /* whatever loaded is kept */ }
 }
 if ('serviceWorker' in navigator) {
@@ -695,37 +825,38 @@ const programsSwitch = (on) => `<nav class="switch" aria-label="Programs">${[['p
 // Soonest first. Ones with only a month come after the dated ones of that month, ones without a date last.
 const dateKey = (g) => (g.date ? g.date.padEnd(10, '~') : '~');
 const byDate = (a, b) => dateKey(a).localeCompare(dateKey(b)) || a.id - b.id;
+// Where a program opens: once it is over, on its report.
+const homeOf = (g) => `#/${stageOf(g) === 'ended' && inside(g) ? 'report' : 'program'}/${g.id}`;
 // One program on one line: when it is, and what matters at its stage.
 const programLine = (g) => {
   const stage = stageOf(g);
   const tag = stage === 'ended' ? (g.reported ? 'Report submitted' : '<b>Report needed</b>') : stage === 'running' && isOver(g) ? '<b>Not ended yet</b>' : STAGE[stage];
-  return `<a class="over" href="#/${stage === 'ended' ? 'report' : 'program'}/${g.id}"><i class="mark ${stage}"></i><span class="grow"><span class="name">${esc(g.name)}</span>
-    <small>${[dates(g), g.moves.length && 'date changed', stage === 'ended' && `${g.counts.attended || 0} attended`, g.photos && `${g.photos} photo${g.photos === 1 ? '' : 's'}`].filter(Boolean).join(' · ')}</small></span>
+  return `<a class="over" href="${homeOf(g)}"><i class="mark ${stage}"></i><span class="grow"><span class="name">${esc(g.name)}</span>
+    <small>${[esc(placeLabel(g)), dates(g), g.moves.length && 'date changed', stage === 'ended' && `${g.counts.attended || 0} attended`, g.photos && `${g.photos} photo${g.photos === 1 ? '' : 's'}`].filter(Boolean).join(' · ')}</small></span>
     <span class="tag">${tag}</span>${icon('next')}</a>`;
 };
 
 async function programsScreen(_, current) {
-  const [programs] = await Promise.all([api('GET', '/programs'), loadPeople()]);
+  const [all] = await Promise.all([api('GET', '/programs'), loadPeople()]);
   if (!current()) return;
+  const places = placePicker(all, () => go()), programs = all.filter(places.has);
   const items = programs.filter((g) => stageOf(g) === 'running').map((g) => {
-    // People nobody has touched yet have no entry, so they are whoever is left over.
     const counts = Object.fromEntries(STATUS_ORDER.map((s) => [s, g.counts[s] || 0]));
-    counts.new = people.length - STATUS_ORDER.slice(1).reduce((n, s) => n + counts[s], 0);
-    return `<a class="program" href="#/program/${g.id}"><div><h2>${esc(g.name)}</h2><p class="muted">${showDate(g.date)}</p></div>${bar(counts)}
+    return `<a class="program" href="#/program/${g.id}"><div><h2>${esc(g.name)}</h2><p class="muted">${[esc(placeLabel(g)), showDate(g.date)].filter(Boolean).join(' · ')}</p></div>${bar(counts)}
       <div class="breakdown">${STATUS_ORDER.filter((s) => counts[s]).map((s) => `<span class="k-${s}"><span class="dot"></span>${counts[s]} ${STATUS[s].toLowerCase()}</span>`).join('')}</div>
       <div class="figures">${STATUS_ORDER.map((s) => `<div class="stat k-${s}"><b>${counts[s]}</b><span><span class="dot"></span>${STATUS[s]}</span></div>`).join('')}</div>
-      <p class="small muted">${g.assigned} of ${people.length} assigned to a caller</p></a>`;
+      <p class="small muted">${g.assigned} of ${g.total} assigned to a caller</p></a>`;
   }).join('');
   // A program that is over needs less room: how it went, and what is still missing from its record.
   const over = programs.filter((g) => g.ended_at).map((g) => programLine(g)).join('');
   const ahead = programs.filter((g) => stageOf(g) === 'planned').sort(byDate).map((g) => programLine(g)).join('');
   const dropped = programs.filter((g) => stageOf(g) === 'dropped').sort(byDate).map((g) => programLine(g)).join('');
-  frame('programs', `<div class="head"><h1>Programs</h1>${can.programs('write') ? '<button class="btn primary" id="new">New program</button>' : ''}</div>${programsSwitch('programs')}
-    ${items ? `<div class="programs">${items}</div>` : `<p class="empty">${over || ahead ? 'No program is running now.' : 'No programs yet.'}${can.programs('write') ? ' Create one and everyone in the register is ready to be called.' : ''}</p>`}
+  frame('programs', `<div class="head"><h1>Programs</h1>${can.create() ? '<button class="btn primary" id="new">New program</button>' : ''}</div>${programsSwitch('programs')}${places.html}
+    ${items ? `<div class="programs">${items}</div>` : `<p class="empty">${over || ahead ? 'No program is running now.' : 'No programs yet.'}${can.create() ? ' Create one and everyone it is for is ready to be called.' : ''}</p>`}
     ${ahead ? `<section class="group"><h2>Planned</h2><div>${ahead}</div></section>` : ''}
     ${over ? `<section class="group"><h2>Ended</h2><div>${over}</div></section>` : ''}
     ${dropped ? `<section class="group"><h2>Not done</h2><div>${dropped}</div></section>` : ''}`);
-  drawBars(app);
+  drawBars(app); places.wire();
   if ($('#new')) $('#new').onclick = async () => { const p = await programForm(); if (p) visitHash(`#/program/${p.id}`); };
 }
 
@@ -771,18 +902,18 @@ const OUTCOMES = '<button class="btn" data-set="done">Done</button><button class
 // Everything about one item of the schedule. Resolves to the program as it now is.
 async function planSheet(g) {
   for (let now = g; ;) {
-    const stage = stageOf(now), edits = can.program(now.id, 'write'), open = stage === 'planned' || stage === 'running';
-    const todo = await dialog(`${dialogHead(now.name, `${dates(now)} · ${outcome(now)}`)}
+    const stage = stageOf(now), mine = edits(now), open = stage === 'planned' || stage === 'running';
+    const todo = await dialog(`${dialogHead(now.name, [placeLabel(now), dates(now), outcome(now)].filter(Boolean).join(' · '))}
       ${now.plan_note ? `<p class="prose">${esc(now.plan_note)}</p>` : ''}${stage === 'dropped' && now.drop_reason ? `<p><span class="muted">Why:</span> ${esc(now.drop_reason)}</p>` : ''}
-      ${edits && open ? `<div class="outcomes">${OUTCOMES}</div>` : ''}
-      ${now.moves.length ? `<div class="moves"><h3>Date changes</h3>${now.moves.map((m) => `<div><span class="grow"><span><b>${esc(showDates(m.from_date, m.from_alt))}</b> to <b>${esc(showDates(m.to_date, m.to_alt))}</b></span><small>${[m.reason, m.by_name, showDate(isoDay(new Date(m.at)))].filter(Boolean).map(esc).join(' · ')}</small></span>${edits ? `<button class="btn square" data-unmove="${m.id}" aria-label="Remove this change from the record">${icon('close')}</button>` : ''}</div>`).join('')}</div>` : ''}
-      <div class="menu">${edits && open && now.alt_date ? [now.date, now.alt_date].map((d) => `<button data-settle="${d}"><span class="grow">Settle on ${showDates(d)}</span>${icon('check')}</button>`).join('') : ''}
-        ${edits && stage === 'dropped' ? `<button data-to="planned"><span class="grow">Put back in the plan</span>${icon('next')}</button>` : ''}${edits && stage === 'ended' ? `<button data-to="planned"><span class="grow">Not done after all</span>${icon('next')}</button>` : ''}
-        ${edits ? `<button data-edit><span class="grow">Edit</span>${icon('next')}</button>` : ''}<button data-open><span class="grow">Open program</span><span class="muted">${stage === 'ended' ? 'Report' : 'Calls, tasks, agenda'}</span>${icon('next')}</button></div>`, (d, close) => {
+      ${mine && open ? `<div class="outcomes">${OUTCOMES}</div>` : ''}
+      ${now.moves.length ? `<div class="moves"><h3>Date changes</h3>${now.moves.map((m) => `<div><span class="grow"><span><b>${esc(showDates(m.from_date, m.from_alt))}</b> to <b>${esc(showDates(m.to_date, m.to_alt))}</b></span><small>${[m.reason, m.by_name, showDate(isoDay(new Date(m.at)))].filter(Boolean).map(esc).join(' · ')}</small></span>${mine ? `<button class="btn square" data-unmove="${m.id}" aria-label="Remove this change from the record">${icon('close')}</button>` : ''}</div>`).join('')}</div>` : ''}
+      <div class="menu">${mine && open && now.alt_date ? [now.date, now.alt_date].map((d) => `<button data-settle="${d}"><span class="grow">Settle on ${showDates(d)}</span>${icon('check')}</button>`).join('') : ''}
+        ${mine && stage === 'dropped' ? `<button data-to="planned"><span class="grow">Put back in the plan</span>${icon('next')}</button>` : ''}${mine && stage === 'ended' ? `<button data-to="planned"><span class="grow">Not done after all</span>${icon('next')}</button>` : ''}
+        ${mine ? `<button data-edit><span class="grow">Edit</span>${icon('next')}</button>` : ''}<button data-open><span class="grow">Open program</span><span class="muted">${stage === 'ended' && inside(now) ? 'Report' : inside(now) ? 'Calls, tasks, agenda' : 'Calls, agenda'}</span>${icon('next')}</button></div>`, (d, close) => {
       $$('[data-set], [data-unmove], [data-settle], [data-to], [data-edit], [data-open]', d).forEach((b) => { b.onclick = () => close({ ...b.dataset }); });
     });
     if (!todo) return now;
-    if ('open' in todo) { visitHash(`#/${stage === 'ended' ? 'report' : 'program'}/${now.id}`); return now; }
+    if ('open' in todo) { visitHash(homeOf(now)); return now; }
     try {
       if (todo.set) return await setOutcome(now, todo.set) || now;
       if (todo.settle) { now = await savePlan(now, { date: todo.settle, alt_date: '' }); toast(`Settled on ${dates(now)}`); return now; }
@@ -796,24 +927,24 @@ async function planSheet(g) {
 async function scheduleScreen(_, current) {
   const [programs, term] = await Promise.all([api('GET', '/programs'), api('GET', '/term')]);
   if (!current()) return;
-  const plans = can.programs('write'), today = isoDay(new Date());
+  const plans = can.create(), today = isoDay(new Date()), places = placePicker(programs, () => draw());
   let { show = 'all', every = false } = recall('schedule') || {};
-  frame('programs', `<div class="head"><h1>Programs</h1>${plans ? '<button class="btn primary" id="new">Plan program</button>' : ''}</div>${programsSwitch('schedule')}
+  frame('programs', `<div class="head"><h1>Programs</h1>${plans ? '<button class="btn primary" id="new">Plan program</button>' : ''}</div>${programsSwitch('schedule')}${places.html}
     <div class="chips" id="shown" role="group" aria-label="Show"></div><div id="ask"></div><div id="plan"></div>
     ${term.start ? '<button class="link" id="span"></button>' : ''}`);
 
   const inTerm = (g) => !g.date || (g.date >= term.start.slice(0, g.date.length) && g.date <= term.end.slice(0, g.date.length)) || stageOf(g) === 'running';
   const draw = () => {
     remember('schedule', { show, every });
-    const list = programs.filter((g) => !term.start || every || inTerm(g)).sort(byDate), ask = list.filter((g) => ['planned', 'running'].includes(stageOf(g)) && isOver(g) && can.program(g.id, 'write'));
+    const list = programs.filter((g) => places.has(g) && (!term.start || every || inTerm(g))).sort(byDate), ask = list.filter((g) => ['planned', 'running'].includes(stageOf(g)) && isOver(g) && edits(g));
     const seen = list.filter((g) => isShown[show](g) && (show !== 'all' || !ask.includes(g)));
     $('#shown').innerHTML = Object.entries(SHOWN).map(([k, label]) => `<button class="chip" data-show="${k}" aria-pressed="${k === show}">${label} <b>${list.filter(isShown[k]).length}</b></button>`).join('');
     // Ones whose day has passed are asked about first, with the answers right there.
-    $('#ask').innerHTML = !ask.length || show !== 'all' ? '' : `<section class="ask"><h2>Did ${ask.length === 1 ? 'this' : 'these'} happen?</h2>${ask.map((g) => `<div data-id="${g.id}"><p><b>${esc(g.name)}</b><small>${dates(g)}</small></p><div class="outcomes">${OUTCOMES}</div></div>`).join('')}</section>`;
+    $('#ask').innerHTML = !ask.length || show !== 'all' ? '' : `<section class="ask"><h2>Did ${ask.length === 1 ? 'this' : 'these'} happen?</h2>${ask.map((g) => `<div data-id="${g.id}"><p><b>${esc(g.name)}</b><small>${[esc(placeLabel(g)), dates(g)].filter(Boolean).join(' · ')}</small></p><div class="outcomes">${OUTCOMES}</div></div>`).join('')}</section>`;
     $('#plan').innerHTML = seen.length || (ask.length && show === 'all') ? `<ol class="plan">${seen.map((g) => {
       const stage = stageOf(g), soon = g.date?.length === 10 && stage === 'planned' && Math.round((Date.parse(g.date) - Date.parse(today)) / 864e5);
       return `<li><button data-id="${g.id}" class="${stage}"><span class="slot">${dates(g)}${g.moves.length ? `<small>was ${firstDates(g)}</small>` : soon === 0 ? '<small>Today</small>' : soon === 1 ? '<small>Tomorrow</small>' : soon > 1 && soon < 15 ? `<small>in ${soon} days</small>` : ''}</span>
-        <span class="what"><span class="name">${esc(g.name)}</span>${stage === 'dropped' && g.drop_reason ? `<small>${esc(g.drop_reason)}</small>` : g.plan_note ? `<small>${esc(g.plan_note)}</small>` : ''}</span>
+        <span class="what"><span class="name">${esc(g.name)}</span>${placeLabel(g) ? `<small>${esc(placeLabel(g))}</small>` : ''}${stage === 'dropped' && g.drop_reason ? `<small>${esc(g.drop_reason)}</small>` : g.plan_note ? `<small>${esc(g.plan_note)}</small>` : ''}</span>
         <span class="state ${stage}${isOver(g) && stage !== 'ended' && stage !== 'dropped' ? ' ask' : ''}">${stage === 'ended' ? icon('check') : stage === 'dropped' ? icon('close') : ''}${outcome(g)}${g.moves.length ? '<small>Date changed</small>' : ''}</span></button></li>`;
     }).join('')}</ol>` : `<p class="empty">${show === 'all' ? `Nothing planned yet.${plans ? ' Add what you want to get done, with a date for each.' : ''}` : `Nothing under "${SHOWN[show]}".`}</p>`;
     if (term.start) $('#span').textContent = every ? 'Show only this term' : `This term only (${showDate(term.start)} to ${showDate(term.end)}). Show everything`;
@@ -825,6 +956,7 @@ async function scheduleScreen(_, current) {
     else programs.push({ counts: {}, photos: 0, reported: 0, ...now });
     if (current()) draw();
   };
+  places.wire();
   $('#shown').onclick = (e) => { const b = e.target.closest('[data-show]'); if (b) { show = b.dataset.show; draw(); } };
   if ($('#span')) $('#span').onclick = () => { every = !every; draw(); };
   $('#ask').onclick = async (e) => { const b = e.target.closest('[data-set]'); if (!b) return; const now = await setOutcome(programs.find((g) => g.id === Number(b.closest('[data-id]').dataset.id)), b.dataset.set); if (now) put(now); };
@@ -858,15 +990,17 @@ function termDialog(term) {
 }
 
 async function calendarScreen(_, current) {
-  const [programs, saved] = await Promise.all([api('GET', '/programs'), api('GET', '/term')]);
+  const [every, saved] = await Promise.all([api('GET', '/programs'), api('GET', '/term')]);
   if (!current()) return;
-  const plans = can.programs('write'), thisYear = new Date().getFullYear(), at = (key) => programs.filter((g) => g.date?.startsWith(key)).sort(byDate);
+  const places = placePicker(every, () => { programs = every.filter(places.has); drawTerm(); draw(); });
+  let programs = every.filter(places.has);
+  const plans = can.create(), sets = can.area(), thisYear = new Date().getFullYear(), at = (key) => programs.filter((g) => g.date?.startsWith(key)).sort(byDate);
   // A plan that can be on either of two days is marked on both.
   const within = (key) => programs.filter((g) => g.date?.startsWith(key) || g.alt_date?.startsWith(key)).sort(byDate), isOn = (day) => (g) => g.date === day || g.alt_date === day;
   let term = saved, year = recall('calendar')?.year || thisYear;
-  frame('programs', `<div class="head"><h1>Programs</h1>${plans ? '<button class="btn primary" id="new">Plan program</button>' : ''}</div>${programsSwitch('calendar')}
+  frame('programs', `<div class="head"><h1>Programs</h1>${plans ? '<button class="btn primary" id="new">Plan program</button>' : ''}</div>${programsSwitch('calendar')}${places.html}
     <div class="yearbar"><button class="btn square" data-by="-1" aria-label="Year before">${icon('back')}</button><h2 id="year" aria-live="polite"></h2><button class="btn square" data-by="1" aria-label="Year after">${icon('next')}</button></div>
-    <button class="term" id="term"${plans ? '' : ` disabled${term.start ? '' : ' hidden'}`}></button>
+    <button class="term" id="term"${sets ? '' : ` disabled${term.start ? '' : ' hidden'}`}></button>
     <div class="planner"><div><div class="year" id="months"></div>
       <p class="key small muted"><span><i class="mark planned"></i>Planned</span><span><i class="mark running"></i>Running</span><span><i class="mark ended"></i>Ended</span><span><i class="mark dropped"></i>Not done</span></p></div>
       <div id="schedule"></div></div>`);
@@ -877,7 +1011,7 @@ async function calendarScreen(_, current) {
     const mine = programs.filter((g) => g.date && g.date >= term.start.slice(0, g.date.length) && g.date <= term.end.slice(0, g.date.length)), n = (s) => mine.filter((g) => stageOf(g) === s).length;
     const left = days(today, term.end), when = today < term.start ? `Starts in ${days(today, term.start)} days` : left < 0 ? 'This term is over' : left ? `${left} days left` : 'Last day';
     $('#term').innerHTML = `<span class="grow"><b>Term: ${showDate(term.start)} to ${showDate(term.end)}</b><small>${[when, `${n('ended')} done`, n('running') && `${n('running')} running`, `${n('planned')} planned`, n('dropped') && `${n('dropped')} not done`].filter(Boolean).join(' · ')}</small>
-      <progress max="${days(term.start, term.end)}" value="${Math.min(Math.max(days(term.start, today), 0), days(term.start, term.end))}" aria-label="How far along the term is"></progress></span>${plans ? icon('next') : ''}`;
+      <progress max="${days(term.start, term.end)}" value="${Math.min(Math.max(days(term.start, today), 0), days(term.start, term.end))}" aria-label="How far along the term is"></progress></span>${sets ? icon('next') : ''}`;
   };
   const draw = () => {
     remember('calendar', { year });
@@ -896,7 +1030,7 @@ async function calendarScreen(_, current) {
   const plan = async (date) => {
     const p = await programForm(null, { date, planned: true });
     if (!p || !current()) return;
-    programs.push({ ...p, counts: {}, photos: 0, reported: 0 });
+    every.push({ ...p, counts: {}, photos: 0, reported: 0 }); programs = every.filter(places.has);
     if (p.date) year = Number(p.date.slice(0, 4));
     drawTerm(); draw();
     toast(`${p.name} ${p.planned ? 'planned' : 'created'}`, 'Open', async () => visitHash(`#/program/${p.id}`));
@@ -919,13 +1053,14 @@ async function calendarScreen(_, current) {
         if (by) { key = shiftMonth(key, Number(by.dataset.by)); return show(); }
         if (!b) return;
         const on = b.dataset.day.length > 7 ? programs.filter(isOn(b.dataset.day)) : [];
-        on.length === 1 ? visitHash(`#/${stageOf(on[0]) === 'ended' ? 'report' : 'program'}/${on[0].id}`) : on.length || !plans ? null : close(b.dataset.day);
+        on.length === 1 ? visitHash(homeOf(on[0])) : on.length || !plans ? null : close(b.dataset.day);
       });
       show();
     });
     if (Number(key.slice(0, 4)) !== year && current()) { year = Number(key.slice(0, 4)); draw(); }
     if (day && current()) plan(day);
   };
+  places.wire();
   $('.yearbar').onclick = (e) => { const b = e.target.closest('[data-by]'); if (b) { year += Number(b.dataset.by); draw(); } };
   $('#year').onclick = () => { year = thisYear; draw(); };
   $('#months').onclick = (e) => { const b = e.target.closest('[data-month]'); if (b) openMonth(b.dataset.month); };
@@ -934,15 +1069,20 @@ async function calendarScreen(_, current) {
   drawTerm(); draw();
 }
 
-function programForm(p, start = {}) {
+async function programForm(p, start = {}) {
+  // Whoever runs an area says who it is for; in a unit it is always for that unit.
+  const asks = me.creates.units && (!p || p.deletable);
+  if (asks && !unitNames) await loadPeople().catch(() => {});
+  const places = asks && [...(me.creates.all && (me.areas?.filter((a) => !a.is_test).length > 1 || p?.place === 'all') ? [['all', 'All areas']] : []), ['area', `Whole area (${me.area.name})`], ...units().map((u) => [`unit ${u}`, u])];
   const g = p || { date: start.date }, change = p?.date ? `<label class="check wide" data-fix hidden><input type="checkbox" name="correction"><span>The old date was a mistake<small>Then this is not recorded as a change of date.</small></span></label>` : '';
   return dialog(`${dialogHead(p ? 'Edit program' : start.planned ? 'Plan program' : 'New program')}<form class="grid2">
     <label class="field wide">Name<input name="name" value="${esc(p?.name)}" required maxlength="200"></label>
+    ${places ? `<label class="field wide">Who is it for?<select name="for">${options(places, p ? placeKey(p) : recall('place')?.key || 'area')}</select></label>` : ''}
     ${dateFields(g)}${change}
     <label class="field wide">Note (optional)<input name="plan_note" value="${esc(p?.plan_note)}" maxlength="500"></label>
     ${p ? '' : `<label class="check wide"><input type="checkbox" name="planned"${start.planned ? ' checked' : ''}><span>Plan it for later<small>Callers don't see it until you start it.</small></span></label>`}
     <p class="error wide" role="alert"></p>
-    <div class="actions wide">${p && can.programs('write') ? '<button class="btn danger" type="button" data-delete>Delete program</button>' : ''}${start.added ? '<button class="btn" name="next" value="1">Save and add another</button>' : ''}<button class="btn primary">Save</button></div></form>`,
+    <div class="actions wide">${p?.deletable ? '<button class="btn danger" type="button" data-delete>Delete program</button>' : ''}${start.added ? '<button class="btn" name="next" value="1">Save and add another</button>' : ''}<button class="btn primary">Save</button></div></form>`,
   (d, close) => {
     const form = $('form', d);
     let another = false;
@@ -950,7 +1090,7 @@ function programForm(p, start = {}) {
     if (change) form.addEventListener('input', () => { const now = readDateFields(Object.fromEntries(new FormData(form))); $('[data-fix]', d).hidden = now.date === p.date && (now.alt_date || null) === p.alt_date; });
     form.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.matches('input')) another = false; });
     onSubmit(form, async (f) => {
-      const saved = await api(p ? 'PUT' : 'POST', p ? `/programs/${p.id}` : '/programs', { name: f.name, ...readDateFields(f), plan_note: f.plan_note, ...(p ? { correction: !!f.correction } : { planned: !!f.planned }) });
+      const saved = await api(p ? 'PUT' : 'POST', p ? `/programs/${p.id}` : '/programs', { name: f.name, ...readDateFields(f), plan_note: f.plan_note, ...(f.for && { place: f.for.split(' ')[0], unit: f.for.slice(5) }), ...(p ? { correction: !!f.correction } : { planned: !!f.planned }) });
       if (!another) return close(saved);
       start.added(saved);
       toast(`${saved.name} added`);
@@ -1088,7 +1228,7 @@ const noteDialog = (program, v) => dialog(`${dialogHead('Note', KIND[v.kind][0])
 
 // One person's follow-up: reach them, record what happened in one tap, and see everything so far.
 // queue is the list they were opened from, so Next carries on without going back to it.
-// ctx: program, edits (may change the whole program), person(id), entry(id), events(id), apply(saved), mine(id) (assigned to
+// ctx: program, edits(id) (may record anything for them, and mark attendance), person(id), entry(id), events(id), apply(saved), mine(id) (assigned to
 // them to call), and what the menu offers if they may: callerName, chooseCaller, details.
 // reached: they were opened by tapping Call ('call_missed') or WhatsApp ('message'), which counts as that attempt.
 function followSheet(ctx, queue, first, reached, instant) {
@@ -1102,7 +1242,7 @@ function followSheet(ctx, queue, first, reached, instant) {
     // afterwards is added on top. A second tap within a minute is the same attempt, not a new one.
     const tried = async (kind) => {
       const who = pid, e = ctx.entry(who);
-      if (e.status === 'attended' || !(ctx.edits || ctx.mine(who)) || ctx.events(who).some((v) => v.kind === kind && v.by_id === me.id && Date.now() - Date.parse(v.at) < 60000)) return;
+      if (e.status === 'attended' || !(ctx.edits(who) || ctx.mine(who)) || ctx.events(who).some((v) => v.kind === kind && v.by_id === me.id && Date.now() - Date.parse(v.at) < 60000)) return;
       try {
         const saved = await api('POST', `/programs/${ctx.program}/log`, { person_ids: [who], kind });
         ctx.apply(saved); render();
@@ -1116,15 +1256,15 @@ function followSheet(ctx, queue, first, reached, instant) {
       if (!p) return close();
       remember('open', { hash: location.hash, program: ctx.program, person: pid });
       const e = ctx.entry(pid), events = ctx.events(pid), i = queue.indexOf(pid), next = ctx.person(queue[i + 1]);
-      const mine = ctx.mine(pid), closed = !ctx.edits && (e.status === 'attended' || !mine);
+      const mine = ctx.mine(pid), edits = ctx.edits(pid), closed = !edits && (e.status === 'attended' || !mine);
       sheet.innerHTML = `<header><div><h2>${esc(p.name)}</h2><p class="muted">${esc([p.unit, p.type, tierText(p)].filter(Boolean).join(' · '))}</p></div>
           <button class="btn square" type="button" data-close aria-label="Close">${icon('close')}</button></header>
         ${mine || can.phones() ? `<div class="pair">${contactButtons(p)}</div>` : ''}
         <div class="now">${state(e, events)}${trail(events)}</div>
-        ${closed ? (mine ? '<p class="muted">Attendance is marked, so this can no longer be changed here.</p>' : '') : pad(e.status, ctx.edits)}
-        <section><h3>So far</h3>${events.length ? `<ul class="log">${[...events].reverse().map((v) => logLine(v, !closed && (ctx.edits || v.by_id === me.id))).join('')}</ul>` : `<p class="muted">Nothing yet.${closed ? '' : ' Tap what happened and it is added here.'}</p>`}</section>
+        ${closed ? (mine ? '<p class="muted">Attendance is marked, so this can no longer be changed here.</p>' : '') : pad(e.status, edits)}
+        <section><h3>So far</h3>${events.length ? `<ul class="log">${[...events].reverse().map((v) => logLine(v, !closed && (edits || v.by_id === me.id))).join('')}</ul>` : `<p class="muted">Nothing yet.${closed ? '' : ' Tap what happened and it is added here.'}</p>`}</section>
         ${ctx.details || ctx.callerName ? `<div class="menu">${ctx.chooseCaller ? `<button data-do="chooseCaller"><span class="grow">Caller</span><span class="muted">${esc(ctx.callerName(pid) || 'Not assigned')}</span>${icon('next')}</button>` : ctx.callerName ? `<p><span class="grow">Caller</span><span class="muted">${esc(ctx.callerName(pid) || 'Not assigned')}</span></p>` : ''}
-          ${ctx.details ? `<button data-do="details"><span class="grow">${me.is_admin ? 'Details and login' : 'Details'}</span>${icon('next')}</button>` : ''}</div>` : ''}
+          ${ctx.details ? `<button data-do="details"><span class="grow">${can.logins() ? 'Details and login' : 'Details'}</span>${icon('next')}</button>` : ''}</div>` : ''}
         ${queue.length > 1 ? `<div class="step"><button class="btn square" data-go="-1" aria-label="Previous person"${i ? '' : ' disabled'}>${icon('back')}</button><span class="muted small num">${i + 1} of ${queue.length}</span>
           <button class="btn primary" data-go="1">${next ? `<span>Next: ${esc(next.name)}</span>${icon('next')}` : 'Done'}</button></div>` : ''}`;
       wirePad(sheet, async (body) => { await send('log', { person_ids: [pid], ...body }); $('[data-go="1"]', sheet)?.focus(); });
@@ -1156,21 +1296,24 @@ function followSheet(ctx, queue, first, reached, instant) {
   });
 }
 
-const programWhen = (g) => `${dates(g)}${stageOf(g) === 'running' ? '' : ` · ${STAGE[stageOf(g)]}`}`;
+const programWhen = (g) => `${placeLabel(g) ? esc(placeLabel(g)) + ' · ' : ''}${dates(g)}${stageOf(g) === 'running' ? '' : ` · ${STAGE[stageOf(g)]}`}`;
 // The top of each of a program's pages: its name and date, the page's own button, and the switch between pages.
 const programHead = (program, page, action = '') => `<div><a class="back" href="#/programs">${icon('back')}Programs</a><div class="head"><div><h1>${esc(program.name)}</h1><p class="muted" id="when">${programWhen(program)}</p></div>
       ${action}</div></div>
-    <nav class="switch fit" aria-label="Program">${[['program', 'Follow-up'], ['team', 'Responsibilities'], ['agenda', 'Agenda'], ['report', 'Report'], ...(can.posters() ? [['posters', 'Posters']] : [])].map(([k, label]) => `<a href="#/${k}/${program.id}"${k === page ? ' aria-current="page"' : ''}>${label}</a>`).join('')}</nav>`;
+    <nav class="switch fit" aria-label="Program">${[['program', 'Follow-up'], inside(program) && ['team', 'Responsibilities'], ['agenda', 'Agenda'], inside(program) && ['report', 'Report'], can.posters() && ['posters', 'Posters']].filter(Boolean).map(([k, label]) => `<a href="#/${k}/${program.id}"${k === page ? ' aria-current="page"' : ''}>${label}</a>`).join('')}</nav>`;
 
 async function programScreen(id, current) {
   const [program] = await Promise.all([api('GET', `/programs/${id}`), loadPeople()]);
   if (!current()) return;
-  const entries = new Map(), events = new Map();
-  const nameOf = (pid) => people.find((p) => p.id === pid)?.name;
-  const edits = can.program(id, 'write');
+  const entries = new Map(), events = new Map(), names = program.names || [];
+  const nameOf = (pid) => [...people, ...names].find((p) => p.id === pid)?.name;
+  const mine = edits(program), follows = records(program);
+  // The people it is for, and anyone who was in it and has since moved to another unit or area.
+  const pool = () => [...people.filter((p) => program.place !== 'unit' || p.unit === program.unit || was.has(p.id)), ...names.filter((p) => was.has(p.id))];
+  const was = new Set(program.entries.filter((e) => e.status !== 'new').map((e) => e.person_id));
   const ctx = {
-    program: id, edits, mine: (pid) => ctx.entry(pid).caller_id === me.id && stageOf(program) === 'running',
-    person: (pid) => people.find((p) => p.id === pid),
+    program: id, edits: () => follows, mine: (pid) => ctx.entry(pid).caller_id === me.id && stageOf(program) === 'running',
+    person: (pid) => pool().find((p) => p.id === pid),
     entry: (pid) => entries.get(pid) || BLANK,
     events: (pid) => events.get(pid) || [],
     apply(saved) {
@@ -1178,24 +1321,25 @@ async function programScreen(id, current) {
       for (const v of saved.events) events.get(v.person_id)?.push(v);
     },
     callerName: (pid) => nameOf(ctx.entry(pid).caller_id),
-    ...(edits && { chooseCaller: (pid) => chooseCaller([pid]) }),
-    ...(can.people() && { details: (pid) => personForm(ctx.person(pid)) }),
+    ...(follows && { chooseCaller: (pid) => chooseCaller([pid]) }),
+    ...(can.people() && { details: (pid) => { const p = people.find((x) => x.id === pid); return p ? personForm(p) : toast('They have moved to another place, so their details are not here.'); } }),
   };
   ctx.apply(program);
   const chosen = new Set();
   const f = { q: '', status: new Set(), unit: new Set(), type: new Set(), tier: new Set(), caller: new Set() };
-  const defs = { ...commonFilters(), caller: ['Caller', 'callers', () => callerOptions()] };
+  const { unit, ...rest } = commonFilters();
+  const defs = { ...(program.place !== 'unit' && !me.unit && { unit }), ...rest, caller: ['Caller', 'callers', () => callerOptions()] };
 
   const callerOptions = () => {
     const ids = [...new Set([...entries.values()].map((e) => e.caller_id).filter(Boolean))];
     return [['none', 'Not assigned'], ...ids.map((i) => [String(i), nameOf(i)]).sort((a, b) => a[1].localeCompare(b[1]))];
   };
   frame('programs', `${programHead(program, 'program', `<button class="btn square" id="more" aria-label="More">${icon('more')}</button>`)}
-    ${edits && (program.planned || (stageOf(program) === 'running' && isOver(program))) ? `<div class="notice" id="status">${stageNotice(program)}</div>` : ''}
+    ${mine && (program.planned || (stageOf(program) === 'running' && isOver(program))) ? `<div class="notice" id="status">${stageNotice(program)}</div>` : ''}
     <div id="bar"></div>
     ${tools(defs, '<div class="chips" id="counts" role="group" aria-label="Filter by status"></div>')}
-    <div class="listhead"><label class="check"><input class="tick" type="checkbox" id="all" aria-label="Select everyone shown"><span id="shown"></span></label><span class="side"><button class="link" id="sort">Sort</button><button class="link" id="select"${edits ? '' : ' hidden'}>Select</button></span></div>
-    <div class="follow${edits ? '' : ' view'}"><div class="thead" id="thead"></div><div class="list" id="list"></div></div><div id="bulk"></div>`);
+    <div class="listhead"><label class="check"><input class="tick" type="checkbox" id="all" aria-label="Select everyone shown"><span id="shown"></span></label><span class="side"><button class="link" id="sort">Sort</button><button class="link" id="select"${follows ? '' : ' hidden'}>Select</button></span></div>
+    <div class="follow${follows ? '' : ' view'}"><div class="thead" id="thead"></div><div class="list" id="list"></div></div><div id="bulk"></div>`);
   const setSelecting = (on) => {
     $('.listhead').classList.toggle('selecting', on); $('#list').classList.toggle('selecting', on);
     $('#select').textContent = on ? 'Done' : 'Select';
@@ -1221,7 +1365,7 @@ async function programScreen(id, current) {
     last: ['Last contact', (a, b) => lastAt(b).localeCompare(lastAt(a)), ['Newest first', 'Oldest first']],
     status: ['Status', (a, b) => place(a) - place(b) || (ctx.entry(a.id).follow_up_at || '').localeCompare(ctx.entry(b.id).follow_up_at || ''), ['Not contacted first', 'Attended first']],
   };
-  const visible = () => people.filter((p) => inFilter(p)).sort(sortBy(cols, sort, order()));
+  const visible = () => pool().filter((p) => inFilter(p)).sort(sortBy(cols, sort, order()));
   const drawHead = () => {
     const h = (k, label) => headCell(cols, sort, k, label);
     $('#thead').innerHTML = `<span></span><span>${h('tier')}</span><span>${h('name')}</span><span>${h('unit')}</span><span class="xl">Phone</span><span class="inset">${h('caller')}</span><span class="xxl">${h('last', 'So far')}</span><span class="inset">${h('status')}</span>`;
@@ -1230,12 +1374,12 @@ async function programScreen(id, current) {
   const resort = () => { drawHead(); draw(); };
 
   function drawCounts() {
-    const pool = people.filter((p) => inFilter(p, true));
-    const counts = tally(pool.map((p) => ctx.entry(p.id)));
+    const shown = pool().filter((p) => inFilter(p, true));
+    const counts = tally(shown.map((p) => ctx.entry(p.id)));
     prune(f.status, counts);
     $('#bar').innerHTML = bar(counts);
     drawBars($('#bar'));
-    $('#counts').innerHTML = chips(counts, pool.length, f.status);
+    $('#counts').innerHTML = chips(counts, shown.length, f.status);
     relabel();
   }
   function drawBulk() {
@@ -1254,7 +1398,7 @@ async function programScreen(id, current) {
       return `<div class="row${isLow(p) ? ' low' : ''}" data-id="${p.id}"><input class="tick" type="checkbox" aria-label="Select ${esc(p.name)}"${chosen.has(p.id) ? ' checked' : ''}>
         ${tierMark(p.tier)}<button class="who" data-open><span class="name">${esc(p.name)}</span><small class="sub">${esc([p.unit, caller, hereUntil(p)].filter(Boolean).join(' · '))}</small>${untilLine(p)}</button>
         <span class="col">${esc(p.unit)}</span><span class="col xl num">${esc(showPhone(p.phone))}</span>
-        <button class="btn col" data-caller${edits ? '' : ' disabled'} aria-label="Caller for ${esc(p.name)}: ${esc(caller || 'not assigned')}">${caller ? esc(caller) : `<span class="muted">${edits ? 'Assign' : 'Not assigned'}</span>`}</button>
+        <button class="btn col" data-caller${follows ? '' : ' disabled'} aria-label="Caller for ${esc(p.name)}: ${esc(caller || 'not assigned')}">${caller ? esc(caller) : `<span class="muted">${follows ? 'Assign' : 'Not assigned'}</span>`}</button>
         <span class="col xxl">${trail(ctx.events(p.id))}</span>${state(e, ctx.events(p.id), 'button')}</div>`;
     }).join('') || '<p class="empty">Nobody matches these filters.</p>';
     drawBulk();
@@ -1312,12 +1456,12 @@ async function programScreen(id, current) {
     if (e.target.closest('[data-record]')) recordFor([...chosen]);
   };
   const moveTo = async (stage) => {
-    const r = await setStage(program, stage, people.filter((p) => ctx.entry(p.id).status === 'attended').length);
+    const r = await setStage(program, stage, pool().filter((p) => ctx.entry(p.id).status === 'attended').length);
     if (r && current()) r.ended_at ? visitHash(`#/report/${id}`) : go();
   };
   if ($('#status')) $('#status').onclick = (e) => { const b = e.target.closest('[data-stage]'); if (b) moveTo(b.dataset.stage); };
   $('#more').onclick = async () => {
-    const todo = await dialog(`${dialogHead(program.name)}<div class="menu">${edits ? `<button data-do="edit"><span class="grow">Edit name or date</span>${icon('next')}</button>` : ''}${Object.entries(!edits ? {} : { planned: { running: 'Start program' }, running: { ended: 'End program', planned: 'Move back to planned' }, dropped: { planned: 'Put back in the plan' }, ended: { running: 'Open again' } }[stageOf(program)]).map(([to, label]) => `<button data-do="${to}"><span class="grow">${label}</span>${icon('next')}</button>`).join('')}<button data-do="export"><span class="grow">Download Excel</span><span class="muted">${plural(visible().length)}</span></button></div>`,
+    const todo = await dialog(`${dialogHead(program.name)}<div class="menu">${mine ? `<button data-do="edit"><span class="grow">Edit name or date</span>${icon('next')}</button>` : ''}${Object.entries(!mine ? {} : { planned: { running: 'Start program' }, running: { ended: 'End program', planned: 'Move back to planned' }, dropped: { planned: 'Put back in the plan' }, ended: { running: 'Open again' } }[stageOf(program)]).map(([to, label]) => `<button data-do="${to}"><span class="grow">${label}</span>${icon('next')}</button>`).join('')}<button data-do="export"><span class="grow">Download Excel</span><span class="muted">${plural(visible().length)}</span></button></div>`,
       (d, close) => { $$('[data-do]', d).forEach((b) => { b.onclick = () => close(b.dataset.do); }); });
     if (todo === 'export') exportExcel();
     if (todo in STAGE) moveTo(todo);
@@ -1330,7 +1474,7 @@ async function programScreen(id, current) {
       return [p.id, p.name, p.phone, p.unit, p.type, p.tier, p.tier && tierMeaning(p.tier), nameOf(e.caller_id), STATUS[e.status], stamp(e.follow_up_at), tries(log), stamp(log.at(-1)?.at), log.findLast((v) => v.note)?.note];
     }));
   draw();
-  reopen(ctx, () => visible().map((p) => p.id), (pid) => people.some((p) => p.id === pid), () => { if (current()) draw(); });
+  reopen(ctx, () => visible().map((p) => p.id), (pid) => !!ctx.person(pid), () => { if (current()) draw(); });
 }
 
 // ---------- a caller's list ----------
@@ -1381,9 +1525,9 @@ function agendaForm(programId, item) {
 async function agendaScreen(id, current) {
   const [page] = await Promise.all([api('GET', `/programs/${id}/agenda`), loadPeople()]);
   if (!current()) return;
-  const edits = can.program(id, 'write');
+  const mine = edits(page);
   let items = page.items, moving = false;
-  frame('programs', `${programHead(page, 'agenda', edits ? '<button class="btn primary" id="add">Add item</button>' : '')}
+  frame('programs', `${programHead(page, 'agenda', mine ? '<button class="btn primary" id="add">Add item</button>' : '')}
     <div class="listhead"><span id="count"></span><span class="side"><button class="link" id="text">Export</button><button class="link" id="move">Reorder</button></span></div>
     <div class="agenda" id="agenda"></div>`);
   const line = (x) => `${x.start_time ? timeText(x.start_time) + ' - ' : ''}${x.title}${x.lead ? ` (${x.lead})` : ''}`;
@@ -1391,13 +1535,13 @@ async function agendaScreen(id, current) {
     if (items.length < 2) moving = false;
     $('#count').textContent = items.length ? `${items.length} ${items.length === 1 ? 'item' : 'items'}` : '';
     $('#text').hidden = !items.length;
-    $('#move').hidden = !edits || items.length < 2;
+    $('#move').hidden = !mine || items.length < 2;
     $('#move').textContent = moving ? 'Done' : 'Reorder';
     $('#move').classList.toggle('on', moving);
     $('#agenda').classList.toggle('notimes', !items.some((x) => x.start_time));
-    $('#agenda').innerHTML = items.map((x, i) => `<div class="item" data-id="${x.id}"><button class="what" data-edit${edits ? '' : ' disabled'}><span class="at">${timeText(x.start_time)}</span><span class="grow"><span class="name">${esc(x.title)}</span>${x.lead ? `<small>${esc(x.lead)}</small>` : ''}${x.notes ? `<small class="notes">${esc(x.notes)}</small>` : ''}</span></button>${moving
+    $('#agenda').innerHTML = items.map((x, i) => `<div class="item" data-id="${x.id}"><button class="what" data-edit${mine ? '' : ' disabled'}><span class="at">${timeText(x.start_time)}</span><span class="grow"><span class="name">${esc(x.title)}</span>${x.lead ? `<small>${esc(x.lead)}</small>` : ''}${x.notes ? `<small class="notes">${esc(x.notes)}</small>` : ''}</span></button>${moving
       ? `<span class="arrows"><button class="btn square" data-step="-1"${i ? '' : ' disabled'} aria-label="Move ${esc(x.title)} up">${icon('up')}</button><button class="btn square" data-step="1"${i < items.length - 1 ? '' : ' disabled'} aria-label="Move ${esc(x.title)} down">${icon('down')}</button></span>` : ''}</div>`).join('')
-      || '<div class="empty"><p>Nothing on the agenda yet.</p>' + (edits ? '<p class="small">Add what happens, in order, with a time if you know it.</p>' : '') + '</div>';
+      || '<div class="empty"><p>Nothing on the agenda yet.</p>' + (mine ? '<p class="small">Add what happens, in order, with a time if you know it.</p>' : '') + '</div>';
   };
   const save = (r) => { if (r) { items = r.items; draw(); } };
   // Shows the new order at once; a failed save puts the old one back.
@@ -1408,7 +1552,7 @@ async function agendaScreen(id, current) {
     try { await api('PUT', `/programs/${id}/agenda/order`, { ids: next.map((x) => x.id) }); }
     catch (e) { if (items === next) { items = before; draw(); } toast(e.message); }
   };
-  if (edits) $('#add').onclick = async () => save(await agendaForm(id));
+  if (mine) $('#add').onclick = async () => save(await agendaForm(id));
   $('#move').onclick = () => { moving = !moving; draw(); };
   $('#text').onclick = () => textDialog([page.name, 'Agenda', '', ...items.map(line)].join('\n'));
   $('#agenda').onclick = async (e) => {
@@ -1424,14 +1568,14 @@ async function agendaScreen(id, current) {
 
 // Where a program stands and the one step that comes next.
 function stageNotice(g, came = '') {
-  const edits = can.program(g.id, 'write');
+  const mine = edits(g);
   const [title, text, to, label] = {
     planned: ['Planned', 'Callers don\'t see it yet. Prepare the callers, responsibilities and agenda, then start it.', 'running', 'Start program'],
-    running: [isOver(g) ? 'The date has passed' : 'Running', `${!edits ? '' : isOver(g) ? 'End it when it is over, then submit the report.' : 'Callers can see it.'} ${came}`, 'ended', 'End program'],
+    running: [isOver(g) ? 'The date has passed' : 'Running', `${!mine ? '' : isOver(g) ? 'End it when it is over, then submit the report.' : 'Callers can see it.'} ${came}`, 'ended', 'End program'],
     dropped: ['Not done', `${g.drop_reason ? esc(g.drop_reason) + '. ' : ''}Put it back in the plan if it will happen after all.`, 'planned', 'Put back'],
     ended: [g.ended_at && `Ended ${showDate(isoDay(new Date(g.ended_at)))}, ${clock(new Date(g.ended_at))}`, came, 'running', 'Open again'],
   }[stageOf(g)];
-  return `<div><h2>${title}</h2><p class="muted">${edits ? text : came}</p></div>${!edits ? '' : `<button class="btn${to === 'running' && g.ended_at ? '' : ' primary'}" data-stage="${to}">${label}</button>`}`;
+  return `<div><h2>${title}</h2><p class="muted">${mine ? text : came}</p></div>${!mine ? '' : `<button class="btn${to === 'running' && g.ended_at ? '' : ' primary'}" data-stage="${to}">${label}</button>`}`;
 }
 // Moves a program to another stage. Resolves to the program as it now is, or nothing if they changed their mind.
 async function setStage(program, stage, attended) {
@@ -1496,8 +1640,8 @@ async function reportScreen(id, current) {
   if (!current()) return;
   // What they are writing is kept on this device until it is submitted, so a phone call or a lost connection costs nothing.
   const DRAFT = `draft:report:${id}`, draft = () => recall(DRAFT, 30 * 864e5);
-  const edits = can.program(id, 'write');
-  let { report, photos } = page, editing = edits && (!report || draft()?.version === report.version);
+  const may = edits(page);
+  let { report, photos } = page, editing = may && (!report || draft()?.version === report.version);
   let sending = []; // photos on their way: { key, file, preview, error }
   frame('programs', `${programHead(page, 'report')}
     <div class="notice" id="status"></div>
@@ -1505,16 +1649,16 @@ async function reportScreen(id, current) {
 
   const drawStatus = () => {
     $('#when').textContent = programWhen(page);
-    const came = page.attended ? `${plural(page.attended)} attended.` : `Nobody is marked as attended yet.${edits ? ` <a href="#/program/${id}">Mark attendance</a>` : ''}`;
+    const came = page.attended ? `${plural(page.attended)} attended.` : `Nobody is marked as attended yet.${may ? ` <a href="#/program/${id}">Mark attendance</a>` : ''}`;
     $('#status').innerHTML = stageNotice(page, came);
   };
   const drawReport = () => {
-    if (!edits && !report) { $('#report').innerHTML = '<h2>Report</h2><p class="muted">Not submitted yet.</p>'; return; }
-    const mine = draft(), behind = edits && !editing && mine && report;
+    if (!may && !report) { $('#report').innerHTML = '<h2>Report</h2><p class="muted">Not submitted yet.</p>'; return; }
+    const mine = draft(), behind = may && !editing && mine && report;
     $('#report').innerHTML = editing
       ? `<h2>Report</h2><form><textarea name="text" aria-label="Report" maxlength="20000" required placeholder="How did it go? What was covered, who spoke, what was decided, and anything to do next.">${esc(mine?.text ?? report?.text)}</textarea>
           <p class="error" role="alert"></p><div class="actions">${report ? '<button class="btn" type="button" data-cancel>Cancel</button>' : ''}<button class="btn primary">${report ? 'Save report' : 'Submit report'}</button></div></form>`
-      : `<div class="title"><h2>Report</h2><span class="side"><button class="link" data-text>Export</button>${edits ? '<button class="link" data-edit>Edit</button>' : ''}</span></div>
+      : `<div class="title"><h2>Report</h2><span class="side"><button class="link" data-text>Export</button>${may ? '<button class="link" data-edit>Edit</button>' : ''}</span></div>
           ${behind ? '<p class="draft">Your own version was not saved, because someone else saved this one first. <button class="link" data-mine>Continue with mine</button></p>' : ''}
           <p class="prose">${esc(report.text)}</p><p class="small muted">Submitted${report.by_name ? ` by ${esc(report.by_name)}` : ''}, ${new Date(report.at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}, ${clock(new Date(report.at))}</p>`;
     if (!editing) return;
@@ -1540,7 +1684,7 @@ async function reportScreen(id, current) {
     $('#photos').innerHTML = `<div class="title"><h2>Photos</h2><span class="muted small">${busy ? `Adding ${busy}…` : photos.length || ''}</span></div>
       <div class="photos">${photos.map((p, i) => `<button data-photo="${i}"><img src="/api/photos/${p.id}/thumb" loading="lazy" alt="Photo ${i + 1} of ${photos.length}"></button>`).join('')}${
       sending.map((s) => `<button data-retry="${s.key}" class="${s.error ? 'failed' : 'busy'}"${s.error ? ` aria-label="Not added. Try again"` : ' disabled aria-label="Adding"'}>${s.preview ? `<img src="${s.preview}" alt="">` : ''}<span>${s.error ? 'Try again' : ''}</span></button>`).join('')}
-        ${edits ? `<label class="add"><input type="file" accept="image/*" multiple>${icon('plus')}<span>Add photos</span></label>` : ''}</div>${edits || photos.length ? '' : '<p class="muted">No photos yet.</p>'}`;
+        ${may ? `<label class="add"><input type="file" accept="image/*" multiple>${icon('plus')}<span>Add photos</span></label>` : ''}</div>${may || photos.length ? '' : '<p class="muted">No photos yet.</p>'}`;
   };
 
   let working = false;
@@ -1582,7 +1726,7 @@ async function reportScreen(id, current) {
   $('#photos').onclick = async (e) => {
     const b = e.target.closest('button'); if (!b) return;
     if (b.dataset.retry) { const s = sending.find((x) => x.key === b.dataset.retry); if (s?.error) { s.error = null; drawPhotos(); sendPhotos(); } return; }
-    await photoDialog(page.name, () => photos, Number(b.dataset.photo), edits && (async (pid) => {
+    await photoDialog(page.name, () => photos, Number(b.dataset.photo), may && (async (pid) => {
       await api('DELETE', `/photos/${pid}`);
       photos = photos.filter((p) => p.id !== pid);
       if (current()) drawPhotos();
@@ -1599,7 +1743,7 @@ const nameForm = (title, value, save) => dialog(`${dialogHead(title)}<form class
 
 // The admin's list of what people can be put in charge of. It is the same list in every program.
 function responsibilitiesDialog() {
-  return dialog(`${dialogHead('Responsibilities', 'What people can be put in charge of. The same list is used in every program.')}
+  return dialog(`${dialogHead('Responsibilities', `What people can be put in charge of. The same list is used in every program of ${me.area.name}.`)}
     <div class="duties"><p class="muted">Loading…</p></div>
     <form class="addline"><input name="name" maxlength="60" placeholder="Add another, such as Stage" aria-label="New responsibility" required><button class="btn primary">Add</button><p class="error" role="alert"></p></form>`, async (d) => {
     let list = [];
@@ -1624,12 +1768,14 @@ function responsibilitiesDialog() {
 async function teamScreen(id, current) {
   const [team] = await Promise.all([api('GET', `/programs/${id}/team`), loadPeople()]);
   if (!current()) return;
-  const duties = team.responsibilities, edits = can.program(id, 'write'), lists = can.programs('write');
+  const duties = team.responsibilities, may = edits(team), lists = can.area(), names = team.names || [];
+  // Whom it can be given to: the people the program is for.
+  const pool = () => people.filter((p) => team.place !== 'unit' || p.unit === team.unit);
   let roles = team.roles, skipped = new Set(team.skipped);
   frame('programs', `${programHead(team, 'team')}
     <div class="listhead"><span id="filled"></span><span class="side"><button class="link" id="text">Export</button>${lists ? '<button class="link" id="manage">Edit list</button>' : ''}</span></div>
     <div class="dutylist" id="team"></div>`);
-  const holders = (rid) => roles.filter((x) => x.responsibility_id === rid).map((x) => people.find((p) => p.id === x.person_id)).filter(Boolean).sort((a, b) => a.name.localeCompare(b.name));
+  const holders = (rid) => roles.filter((x) => x.responsibility_id === rid).map((x) => [...people, ...names].find((p) => p.id === x.person_id)).filter(Boolean).sort((a, b) => a.name.localeCompare(b.name));
   const draw = () => {
     const needed = duties.filter((r) => !skipped.has(r.id)), off = duties.filter((r) => skipped.has(r.id));
     const open = needed.filter((r) => !holders(r.id).length).length;
@@ -1638,7 +1784,7 @@ async function teamScreen(id, current) {
     $('#team').innerHTML = needed.map((r) => {
       const who = holders(r.id);
       return `<button class="duty${who.length ? '' : ' open'}" data-r="${r.id}"><span class="what">${esc(r.name)}</span><span class="who">${who.map((p) => esc(p.name)).join(', ') || 'Nobody yet'}</span>${icon('next')}</button>`;
-    }).join('') + (off.length ? `<section class="skipped"><h3>Not needed for this program</h3>${off.map((r) => `<div class="history" data-r="${r.id}"><span>${esc(r.name)}</span>${edits ? `<button class="link" data-back aria-label="Bring back ${esc(r.name)}">Bring back</button>` : ''}</div>`).join('')}</section>` : '')
+    }).join('') + (off.length ? `<section class="skipped"><h3>Not needed for this program</h3>${off.map((r) => `<div class="history" data-r="${r.id}"><span>${esc(r.name)}</span>${may ? `<button class="link" data-back aria-label="Bring back ${esc(r.name)}">Bring back</button>` : ''}</div>`).join('')}</section>` : '')
       || '<div class="empty"><p>No responsibilities in the list yet.</p>' + (lists ? '<p><button class="btn" data-manage>Add some</button></p>' : '') + '</div>';
   };
   const set = async (rid, pid, on) => {
@@ -1650,26 +1796,26 @@ async function teamScreen(id, current) {
   // One responsibility: who has it, with Call and WhatsApp, and a search to add more without leaving.
   const sheet = (r) => dialog(`${dialogHead(r.name, team.name)}
     <section><h3 id="incharge"></h3><div id="in"></div></section>
-    ${edits ? `<section><h3>Add people</h3><label class="search">${icon('search')}<input type="search" placeholder="Search name or phone" aria-label="Search name or phone"></label><div class="pick" id="out"></div></section>
+    ${may ? `<section><h3>Add people</h3><label class="search">${icon('search')}<input type="search" placeholder="Search name or phone" aria-label="Search name or phone"></label><div class="pick" id="out"></div></section>
     <div class="menu"><button data-skip><span class="grow">Not needed for this program</span></button></div>` : ''}`, (d, close) => {
     const input = $('input', d);
     const paint = () => {
       const who = holders(r.id), has = new Set(who.map((p) => p.id));
       $('#incharge', d).textContent = who.length > 1 ? `In charge · ${who.length}` : 'In charge';
       $('#in', d).innerHTML = who.map((p) => `<div class="holder" data-p="${p.id}"><span class="who"><span class="name">${esc(p.name)}</span><small>${esc(p.unit)}</small></span>${can.phones() ? `<span class="reach">${contactButtons(p)}</span>` : ''}
-        ${edits ? `<button class="btn square" data-remove aria-label="Remove ${esc(p.name)}">${icon('close')}</button>` : ''}</div>`).join('') || `<p class="muted nobody">Nobody yet.${edits ? ' Pick someone below.' : ''}</p>`;
-      if (!edits) return;
-      const rest = people.filter((p) => !has.has(p.id) && matches(p, input.value)).sort(byTier);
+        ${may ? `<button class="btn square" data-remove aria-label="Remove ${esc(p.name)}">${icon('close')}</button>` : ''}</div>`).join('') || `<p class="muted nobody">Nobody yet.${may ? ' Pick someone below.' : ''}</p>`;
+      if (!may) return;
+      const rest = pool().filter((p) => !has.has(p.id) && matches(p, input.value)).sort(byTier);
       $('#out', d).innerHTML = rest.slice(0, 30).map((p) => `<button data-p="${p.id}"><span class="grow"><span class="name">${esc(p.name)}</span> <span class="muted small">${esc(p.unit)}</span></span>${icon('plus')}</button>`).join('')
         + (rest.length > 30 ? `<p class="muted small more">${rest.length - 30} more. Search to find them.</p>` : rest.length ? '' : '<p class="muted small more">Nobody matches.</p>');
     };
     paint();
-    if (!edits) return;
+    if (!may) return;
     input.oninput = paint;
     $('#out', d).onclick = async (e) => { const b = e.target.closest('[data-p]'); if (b && await set(r.id, Number(b.dataset.p), true)) { input.value = ''; paint(); } };
     $('#in', d).onclick = async (e) => {
       if (!e.target.closest('[data-remove]')) return;
-      const p = people.find((x) => x.id === Number(e.target.closest('.holder').dataset.p));
+      const p = [...people, ...names].find((x) => x.id === Number(e.target.closest('.holder').dataset.p));
       if (await set(r.id, p.id, false)) { paint(); toast(`${p.name} removed`, 'Undo', async () => { await set(r.id, p.id, true); if (d.isConnected) paint(); }); }
     };
     $('[data-skip]', d).onclick = async () => { if (await need(r.id, false)) { close(); toast(`${r.name} is not needed for this program`, 'Undo', () => need(r.id, true)); } };
@@ -1698,7 +1844,7 @@ async function callsScreen(_, current) {
     const section = $(`[data-program="${pid}"]`), byId = new Map(list.map((r) => [r.id, r])), events = new Map(list.map((r) => [r.id, []]));
     for (const v of all) if (v.program_id === pid) events.get(v.person_id)?.push(v);
     const ctx = {
-      program: pid, edits: can.program(pid, 'write'), mine: () => true, person: (id) => byId.get(id), entry: (id) => byId.get(id), events: (id) => events.get(id),
+      program: pid, edits: (id) => !!byId.get(id)?.edits, mine: () => true, person: (id) => byId.get(id), entry: (id) => byId.get(id), events: (id) => events.get(id),
       apply(saved) {
         for (const e of saved.entries) { Object.assign(byId.get(e.person_id), { status: e.status, follow_up_at: e.follow_up_at }); events.set(e.person_id, []); }
         for (const v of saved.events) events.get(v.person_id)?.push(v);
@@ -1767,14 +1913,14 @@ async function peopleScreen(_, current) {
   if (!current()) return;
   const f = { q: '', unit: new Set(), type: new Set(), tier: new Set(), status: new Set() };
   const defs = { ...commonFilters(), status: ['Status', 'statuses', () => [...PERSON_STATUSES.map((v) => [v, v]), ['none', 'Status blank']]] };
-  frame('people', `<div class="head"><h1>People</h1>${can.people('write') ? '<button class="btn primary" id="add">Add person</button>' : ''}</div>${me.is_admin ? '<nav class="switch" aria-label="People"><a href="#/people" aria-current="page">Everyone</a><a href="#/logins">Logins</a></nav>' : ''}
+  frame('people', `<div class="head"><h1>People</h1>${can.people('write') ? '<button class="btn primary" id="add">Add person</button>' : ''}</div>${can.logins() ? '<nav class="switch" aria-label="People"><a href="#/people" aria-current="page">Everyone</a><a href="#/logins">Logins</a></nav>' : ''}
     ${tools(defs)}
     <div class="listhead"><span id="shown"></span><span class="side"><button class="link" id="sort">Sort</button><button class="link" id="export">Download Excel</button></span></div>
     <div class="register"><div class="thead" id="thead"></div><div class="list" id="list"></div></div>`);
   const visible = () => people.filter((p) => matches(p, f.q) && allows(f.unit, p.unit) && allows(f.type, p.type)
     && allows(f.tier, p.tier || 'none') && allows(f.status, p.status || 'none')).sort(sortBy(cols, sort, byTier));
   const sort = { key: '', dir: 1 };
-  const loginOf = (p) => (p.is_admin ? 'Admin' : p.can_login ? 'Yes' : '');
+  const loginOf = (p) => (!p.can_login ? '' : !can.logins() || ['caller', 'custom'].includes(roleOf(p)) ? 'Yes' : ROLES[roleOf(p)][0]);
   const cols = {
     tier: tierCol, name: ['Name', byText((p) => p.name)], unit: ['Unit', byText((p) => p.unit)], type: ['Type', byText((p) => p.type)],
     status: ['Status', byText((p) => p.status)], location: ['Location', byText((p) => p.location)],
@@ -1793,7 +1939,7 @@ async function peopleScreen(_, current) {
       const login = loginOf(p);
       return `<div class="row${isLow(p) ? ' low' : ''}" data-id="${p.id}">${tierMark(p.tier)}
       <button class="who" data-open><span class="name">${esc(p.name)}</span><small class="sub">${esc([p.unit, p.type, hereUntil(p)].filter(Boolean).join(' · '))}</small>${untilLine(p)}</button>
-      <span class="tag">${esc(p.status && p.status !== 'Active' ? p.status : p.is_admin ? 'Admin' : login && 'Has login')}</span>
+      <span class="tag">${esc(p.status && p.status !== 'Active' ? p.status : login === 'Yes' ? 'Has login' : login)}</span>
       ${[p.unit, p.type].map((v) => `<span class="col">${esc(v)}</span>`).join('')}<span class="col num">${esc(showPhone(p.phone))}</span><span class="col">${esc(p.status)}</span>${[p.location, p.blood_group, login].map((v) => `<span class="col xl">${esc(v)}</span>`).join('')}</div>`;
     }).join('') || '<p class="empty">Nobody matches these filters.</p>';
   };
@@ -1816,13 +1962,14 @@ async function peopleScreen(_, current) {
 async function personForm(p) {
   let changed = false;
   // Someone's number is their login, and removing them removes it, so for those who log in both are left to admins.
-  const edits = can.people('write'), guarded = p?.can_login && !me.is_admin;
+  const edits = can.people('write'), guarded = p?.can_login && !p.manageable;
+  const moves = p && me.role === 'top' && !me.area.is_test && !p.is_admin && me.areas.some((a) => !a.is_test && a.id !== me.area.id);
   await dialog(`${dialogHead(p ? p.name : 'Add person', p ? `SL ${p.id}` : '')}
     ${p ? `<div class="pair">${contactButtons(p)}</div>` : ''}
     <form id="details"><fieldset class="grid2"${edits ? '' : ' disabled'}>
       <label class="field wide">Name<input name="name" value="${esc(p?.name)}" required maxlength="200"></label>
       <label class="field">${guarded && edits ? 'Phone number (set by admins)' : 'Phone number'}<input name="phone" type="tel" value="${esc(p?.phone)}"${guarded ? ' readonly' : ''}></label>
-      <label class="field">Unit<input name="unit" list="units" value="${esc(p?.unit)}" required autocomplete="off"></label><datalist id="units">${options(units())}</datalist>
+      <label class="field">Unit<select name="unit" required>${options(units(), p?.unit || (units().length === 1 ? units()[0] : undefined), p || units().length === 1 ? undefined : units().length ? 'Choose…' : can.units() ? 'Add units under Account first' : 'No units yet')}</select></label>
       <label class="field">Type<select name="type" required>${options(TYPES, p?.type, p ? undefined : 'Choose…')}</select></label>
       <label class="field">Tier<select name="tier">${options(tiers.map((t) => [t.code, `${t.code} · ${t.meaning}`]), p?.tier, 'No tier yet')}</select></label>
       <label class="field" data-until hidden>Here until<input name="available_until" type="date" value="${esc(p?.available_until)}"></label>
@@ -1834,7 +1981,8 @@ async function personForm(p) {
       <p class="error wide" role="alert"></p>
       ${edits ? `<div class="actions wide">${p && p.id !== me.id && !guarded ? '<button class="btn danger" type="button" data-delete>Delete</button>' : ''}<button class="btn primary">${p ? 'Save details' : 'Add person'}</button></div>` : ''}
     </fieldset></form>
-    ${p ? `<hr>${me.is_admin ? `${loginFields(p)}<hr>` : ''}<section><h2>Programs</h2><div id="history">Loading…</div></section>` : ''}`,
+    ${moves ? `<div class="menu"><button type="button" data-move><span class="grow">Move to another area</span>${icon('next')}</button></div>` : ''}
+    ${p ? `<hr>${p.manageable ? `${loginFields(p)}<hr>` : ''}<section><h2>Programs</h2><div id="history">Loading…</div></section>` : ''}`,
   (d, close) => {
     const tier = $('[name=tier]', d), until = $('[data-until]', d);
     const showUntil = () => { until.hidden = tier.value !== HERE_FOR_NOW; $('input', until).required = !until.hidden; };
@@ -1847,10 +1995,11 @@ async function personForm(p) {
         row = await send({ allow_duplicate: true });
       }
       keepPerson(row); changed = true; close();
-      toast(p ? 'Saved' : `${row.name} added with SL ${row.id}`);
+      toast(row.role_ended ? 'Saved. Their unit role has ended, because they moved to another unit.' : p ? 'Saved' : `${row.name} added with SL ${row.id}`);
     });
     if (!p) return;
-    if (me.is_admin) wireLogin(d, p, () => { changed = true; close(); });
+    if (moves) $('[data-move]', d).onclick = async () => { if (await moveDialogFor(p)) { people = people.filter((x) => x.id !== p.id); changed = true; close(); toast(`${p.name} moved`); } };
+    if (p.manageable) wireLogin(d, p, () => { changed = true; close(); });
     if ($('[data-delete]', d)) $('[data-delete]', d).onclick = async () => {
       if (!(await confirmDialog(`Delete ${p.name}?`, 'Their details, login and history in every program will be deleted. This cannot be undone.', 'Delete person'))) return;
       try { await api('DELETE', `/people/${p.id}`); people = people.filter((x) => x.id !== p.id); changed = true; close(); toast('Deleted'); } catch (e) { toast(e.message); }
@@ -1869,7 +2018,8 @@ const levelPick = (name, label, value, choices) => `<div role="radiogroup" aria-
 const loginFields = (p) => `<form class="grid2" id="access"><h2 class="wide">Login</h2>
   <label class="check"><input type="checkbox" name="can_login"${p.can_login ? ' checked' : ''}${p.id === me.id ? ' disabled' : ''}>Can log in</label>
   <div class="wide access" data-access>
-    <label class="check"><input type="checkbox" name="is_admin"${p.is_admin ? ' checked' : ''}${p.id === me.id ? ' disabled' : ''}><span>Admin<small>Everything, including logins and access.</small></span></label>
+    <label class="field">Role<select name="role"${p.id === me.id ? ' disabled' : ''}>${options(Object.keys(ROLES).filter((r) => r === 'caller' || me.gives.includes(r) || r === roleOf(p)).map((r) => [r, r.startsWith('unit_') ? `${ROLES[r][0]}, ${p.unit}` : ROLES[r][0]]), roleOf(p))}</select></label>
+    <p class="muted small" data-about></p>
     <div data-levels>
       ${levelPick('people_access', 'People', p.people_access, { none: 'No access', read: 'View', write: 'Edit' })}
       ${levelPick('programs_access', 'Programs', p.programs_access, { none: 'No access', read: 'View all', write: 'Edit all' })}
@@ -1886,7 +2036,9 @@ function wireLogin(d, p, done) {
   const draw = () => {
     const programs = form.programs_access.value, folks = form.people_access.value;
     $('[data-access]', form).hidden = !form.can_login.checked;
-    $('[data-levels]', form).hidden = form.is_admin.checked;
+    const role = form.role.value;
+    $('[data-about]', form).textContent = ROLES[role][1]; $('[data-about]', form).hidden = !ROLES[role][1];
+    $('[data-levels]', form).hidden = role !== 'custom';
     $('[data-some]', form).hidden = programs === 'write';
     const n = programs === 'write' ? 0 : picked.size;
     $('[data-makes]', form).hidden = programs === 'write' || n > 0;
@@ -1900,13 +2052,14 @@ function wireLogin(d, p, done) {
     draw();
   });
   draw();
-  api('GET', '/programs').then((programs) => {
+  if (me.gives.includes('custom')) api('GET', '/programs').then((all) => {
+    const programs = all.filter((g) => g.place !== 'all');
     $('[data-picks]', form).innerHTML = [...programs].sort((a, b) => STAGE_ORDER[stageOf(a)] - STAGE_ORDER[stageOf(b)]).map((g) => `<label class="check"><input type="checkbox" data-program="${g.id}"${picked.has(g.id) ? ' checked' : ''}><span>${esc(g.name)}<small>${programWhen(g)}</small></span></label>`).join('') || '<p class="muted small">No programs yet.</p>';
     listed = true;
   }).catch((e) => { $('[data-picks]', form).innerHTML = `<p class="error">${esc(e.message)}</p>`; });
   onSubmit(form, async () => {
-    const row = await api('PUT', `/people/${p.id}/access`, { can_login: form.can_login.checked, is_admin: form.is_admin.checked, password: form.password.value || undefined,
-      people_access: form.people_access.value, programs_access: form.programs_access.value, posters: form.posters.checked, ...(listed && { program_ids: [...picked] }) });
+    const row = await api('PUT', `/people/${p.id}/access`, { can_login: form.can_login.checked, role: form.role.value, password: form.password.value || undefined, ...(form.role.value === 'custom' && {
+      people_access: form.people_access.value, programs_access: form.programs_access.value, posters: form.posters.checked, ...(listed && { program_ids: [...picked] }) }) });
     keepPerson(row);
     toast(row.can_login ? `${row.name} can log in with ${row.phone}` : `${row.name} can no longer log in`);
     done();
@@ -1917,18 +2070,19 @@ async function loginsScreen(_, current) {
   await loadPeople();
   if (!current()) return;
   frame('people', `<div class="head"><h1>People</h1><button class="btn primary" id="add">Add login</button></div><nav class="switch" aria-label="People"><a href="#/people">Everyone</a><a href="#/logins" aria-current="page">Logins</a></nav>
-    <p class="muted">Tap someone to choose what they can see and change. Everyone who logs in can follow up the people assigned to them.</p>
+    <p class="muted">Tap someone to give them a role. Everyone who logs in can follow up the people assigned to them.</p>
     <div class="logins"><div class="thead"><span>Name</span><span>Phone</span><span>Last login</span><span>Access</span><span></span></div><div class="list" id="list"></div></div>`);
+  const rank = (p) => Object.keys(ROLES).indexOf(roleOf(p));
   const seen = (t) => (t ? new Date(t.replace(' ', 'T') + 'Z').toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' }) : 'Never logged in');
   const draw = () => {
-    $('#list').innerHTML = people.filter((p) => p.can_login).sort((a, b) => b.is_admin - a.is_admin || a.name.localeCompare(b.name)).map((p) =>
-      `<div class="row"><button class="who" data-id="${p.id}"><span class="name">${esc(p.name)}</span><small class="sub">${accessText(p)} · ${seen(p.last_login_at)}</small></button>
-      <span class="col num">${esc(showPhone(p.phone))}</span><span class="col">${seen(p.last_login_at)}</span><span class="col">${accessText(p)}</span><button class="btn" data-id="${p.id}" aria-label="Manage ${esc(p.name)}">Manage</button></div>`).join('');
+    $('#list').innerHTML = people.filter((p) => p.can_login).sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name)).map((p) =>
+      `<div class="row"><button class="who" data-id="${p.id}"${p.manageable ? '' : ' disabled'}><span class="name">${esc(p.name)}</span><small class="sub">${esc(accessText(p))} · ${seen(p.last_login_at)}</small></button>
+      <span class="col num">${esc(showPhone(p.phone))}</span><span class="col">${seen(p.last_login_at)}</span><span class="col">${esc(accessText(p))}</span><button class="btn" data-id="${p.id}"${p.manageable ? '' : ' hidden'} aria-label="Manage ${esc(p.name)}">Manage</button></div>`).join('');
   };
   const manage = (p) => dialog(`${dialogHead(p.name, p.phone ? showPhone(p.phone) : 'No phone number yet. Add one under People first.')}${loginFields(p)}`, (d, close) => wireLogin(d, p, () => { close(); draw(); }));
   $('#list').onclick = (e) => { const b = e.target.closest('[data-id]'); if (b) manage(people.find((p) => p.id === Number(b.dataset.id))); };
   $('#add').onclick = async () => {
-    const picked = await pickPerson({ title: 'Add login for', list: people.filter((p) => !p.can_login).sort(byTier) });
+    const picked = await pickPerson({ title: 'Add login for', list: people.filter((p) => !p.can_login && p.manageable).sort(byTier) });
     if (picked) await manage({ ...people.find((x) => x.id === picked.id), can_login: 1, new_login: true });
   };
   draw();
