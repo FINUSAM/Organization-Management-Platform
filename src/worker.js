@@ -81,7 +81,8 @@ async function readPerson(db, body) {
 
 function readProgram(body) {
   const date = text(body.date);
-  if (date && (!/^\d{4}-\d{2}-\d{2}$/.test(date) || isNaN(Date.parse(date)))) fail(400, 'Check the date.');
+  // A plan may only have its month yet.
+  if (date && (!/^\d{4}-\d{2}(-\d{2})?$/.test(date) || isNaN(Date.parse(date)))) fail(400, 'Check the date.');
   return { name: text(body.name) || fail(400, 'Enter a program name.'), date };
 }
 
@@ -189,7 +190,7 @@ route('GET', '/my-calls', 'user', async ({ db, user }) => {
       `SELECT e.program_id, g.name AS program, g.date, p.id, p.name, p.phone, p.unit, p.type, e.status, e.follow_up_at
        FROM entries e JOIN programs g ON g.id = e.program_id JOIN people p ON p.id = e.person_id
        LEFT JOIN tiers t ON t.code = p.tier
-       WHERE e.caller_id = ? ORDER BY g.date IS NULL, g.date DESC, g.id DESC, COALESCE(t.sort_order, 99), p.name`
+       WHERE e.caller_id = ? AND g.ended_at IS NULL AND g.planned = 0 ORDER BY g.date IS NULL, g.date DESC, g.id DESC, COALESCE(t.sort_order, 99), p.name`
     ).bind(user.id),
     db.prepare(
       `SELECT ${EVENT_COLUMNS} FROM events v JOIN entries e ON e.program_id = v.program_id AND e.person_id = v.person_id
@@ -273,16 +274,20 @@ route('GET', '/people/:id/history', 'admin', async ({ db, ids }) => {
   const { results } = await db.prepare(
     `SELECT g.id, g.name, g.date, COALESCE(e.status, 'new') AS status, e.follow_up_at, c.name AS caller
      FROM programs g LEFT JOIN entries e ON e.program_id = g.id AND e.person_id = ?
-     LEFT JOIN people c ON c.id = e.caller_id ORDER BY g.date IS NULL, g.date DESC, g.id DESC`
+     LEFT JOIN people c ON c.id = e.caller_id WHERE g.planned = 0 ORDER BY g.date IS NULL, g.date DESC, g.id DESC`
   ).bind(ids[0]).all();
   return json(results);
 });
 
 // ----- programs -----
 
+const findProgram = async (db, id) =>
+  await db.prepare('SELECT id, name, date, ended_at, planned FROM programs WHERE id = ?').bind(id).first() || fail(404, 'That program no longer exists.');
+
 route('GET', '/programs', 'admin', async ({ db }) => {
   const [programs, counts] = await db.batch([
-    db.prepare('SELECT id, name, date FROM programs ORDER BY date IS NULL, date DESC, id DESC'),
+    db.prepare(`SELECT g.id, g.name, g.date, g.ended_at, g.planned, EXISTS (SELECT 1 FROM program_reports r WHERE r.program_id = g.id) AS reported,
+      (SELECT COUNT(*) FROM program_photos f WHERE f.program_id = g.id) AS photos FROM programs g ORDER BY g.date IS NULL, g.date DESC, g.id DESC`),
     db.prepare('SELECT program_id, status, COUNT(*) AS n, COUNT(caller_id) AS assigned FROM entries GROUP BY program_id, status'),
   ]);
   return json(programs.results.map((g) => {
@@ -293,12 +298,12 @@ route('GET', '/programs', 'admin', async ({ db }) => {
 
 route('POST', '/programs', 'admin', async ({ db, body }) => {
   const p = readProgram(body);
-  return json(await db.prepare('INSERT INTO programs (name, date) VALUES (?, ?) RETURNING id, name, date').bind(p.name, p.date).first(), 201);
+  return json(await db.prepare('INSERT INTO programs (name, date, planned) VALUES (?, ?, ?) RETURNING id, name, date, ended_at, planned').bind(p.name, p.date, body.planned ? 1 : 0).first(), 201);
 });
 
 route('PUT', '/programs/:id', 'admin', async ({ db, body, ids }) => {
   const p = readProgram(body);
-  const row = await db.prepare('UPDATE programs SET name = ?, date = ? WHERE id = ? RETURNING id, name, date').bind(p.name, p.date, ids[0]).first();
+  const row = await db.prepare('UPDATE programs SET name = ?, date = ? WHERE id = ? RETURNING id, name, date, ended_at, planned').bind(p.name, p.date, ids[0]).first();
   return json(row || fail(404, 'That program no longer exists.'));
 });
 
@@ -308,8 +313,7 @@ route('DELETE', '/programs/:id', 'admin', async ({ db, ids }) => {
 });
 
 route('GET', '/programs/:id', 'admin', async ({ db, ids }) => {
-  const program = await db.prepare('SELECT id, name, date FROM programs WHERE id = ?').bind(ids[0]).first() || fail(404, 'That program no longer exists.');
-  return json({ ...program, ...(await snapshot(db, ids[0])) });
+  return json({ ...(await findProgram(db, ids[0])), ...(await snapshot(db, ids[0])) });
 });
 
 // Gives these people a caller; caller_id null unassigns.
@@ -326,6 +330,93 @@ route('PUT', '/programs/:id/entries', 'admin', async ({ db, body, ids }) => {
      ON CONFLICT (program_id, person_id) DO UPDATE SET caller_id = excluded.caller_id`
   ).bind(ids[0], caller, JSON.stringify(people)).run();
   return json({ ok: true });
+});
+
+// ----- the term -----
+
+route('GET', '/term', 'admin', async ({ db }) => {
+  const row = await db.prepare("SELECT value FROM settings WHERE key = 'term'").first();
+  return json(row ? JSON.parse(row.value) : { start: null, end: null });
+});
+
+// Both dates, or neither to clear it.
+route('PUT', '/term', 'admin', async ({ db, body }) => {
+  const [start, end] = [text(body.start), text(body.end)];
+  if (!start && !end) { await db.prepare("DELETE FROM settings WHERE key = 'term'").run(); return json({ start: null, end: null }); }
+  for (const d of [start, end]) if (!d || !/^\d{4}-\d{2}-\d{2}$/.test(d) || isNaN(Date.parse(d))) fail(400, 'Choose both dates.');
+  if (end <= start) fail(400, 'The term has to end after it starts.');
+  await db.prepare("INSERT INTO settings (key, value) VALUES ('term', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value").bind(JSON.stringify({ start, end })).run();
+  return json({ start, end });
+});
+
+// ----- a program's stage, and its report and photos -----
+
+const MAX_PHOTOS = 60;
+
+// Callers only see a program while it is running. Moving between stages deletes nothing, and can be undone.
+route('PUT', '/programs/:id/stage', 'admin', async ({ db, body, ids }) => {
+  const stage = oneOf(body.stage, ['planned', 'running', 'ended'], 'Stage') || fail(400, 'Nothing to change.');
+  await db.prepare('UPDATE programs SET planned = ?2, ended_at = CASE WHEN ?3 = 1 THEN COALESCE(ended_at, ?4) END WHERE id = ?1')
+    .bind(ids[0], stage === 'planned' ? 1 : 0, stage === 'ended' ? 1 : 0, stamp(Date.now())).run();
+  return json(await findProgram(db, ids[0]));
+});
+
+const readReport = (db, programId) => db.prepare(
+  'SELECT r.text, r.version, r.at, p.name AS by_name FROM program_reports r LEFT JOIN people p ON p.id = r.by_id WHERE r.program_id = ?').bind(programId).first();
+const listPhotos = async (db, programId) => (await db.prepare(
+  'SELECT f.id, f.at, p.name AS by_name FROM program_photos f LEFT JOIN people p ON p.id = f.by_id WHERE f.program_id = ? ORDER BY f.id').bind(programId).all()).results;
+
+route('GET', '/programs/:id/report', 'admin', async ({ db, ids }) => {
+  const program = await findProgram(db, ids[0]);
+  const { n } = await db.prepare("SELECT COUNT(*) AS n FROM entries WHERE program_id = ? AND status = 'attended'").bind(ids[0]).first();
+  return json({ ...program, attended: n, report: await readReport(db, ids[0]), photos: await listPhotos(db, ids[0]) });
+});
+
+// version is the one the writer started from (0 for a first report). If someone else saved since, nothing is overwritten.
+route('PUT', '/programs/:id/report', 'admin', async ({ db, user, body, ids }) => {
+  const words = text(body.text, 20000) || fail(400, 'Write the report first.');
+  await findProgram(db, ids[0]);
+  const saved = await db.prepare(
+    `INSERT INTO program_reports (program_id, text, by_id, at) VALUES (?1, ?2, ?3, ?4)
+     ON CONFLICT (program_id) DO UPDATE SET text = excluded.text, by_id = excluded.by_id, at = excluded.at, version = version + 1
+     WHERE version = ?5 RETURNING version`
+  ).bind(ids[0], words, user.id, stamp(Date.now()), Number(body.version) || 0).first();
+  const report = await readReport(db, ids[0]);
+  // Not saved because it already says exactly this (an answer that got lost, and a second try) is fine.
+  if (!saved && report.text !== words) fail(409, `${report.by_name || 'Someone else'} saved a newer report while you were writing, so yours was not saved.`);
+  return json({ report });
+});
+
+// The device sends JPEGs it has already shrunk. Anything else is refused, since these are served back to other people.
+function readJpeg(v, max) {
+  if (typeof v !== 'string' || !v.startsWith('/9j/') || v.length > max) fail(400, 'That photo could not be used.');
+  try { Uint8Array.fromBase64(v); } catch { fail(400, 'That photo could not be used.'); }
+  return v;
+}
+route('POST', '/programs/:id/photos', 'admin', async ({ db, user, body, ids }) => {
+  const key = /^[0-9a-f-]{36}$/.exec(body.key || '')?.[0] || fail(400, 'Bad request.');
+  const full = readJpeg(body.full, 1300000), thumb = readJpeg(body.thumb, 150000);
+  await findProgram(db, ids[0]);
+  const added = await db.prepare(
+    `INSERT INTO program_photos (program_id, key, full, thumb, by_id, at)
+     SELECT ?1, ?2, ?3, ?4, ?5, ?6 WHERE (SELECT COUNT(*) FROM program_photos WHERE program_id = ?1) < ${MAX_PHOTOS}
+     ON CONFLICT (key) DO NOTHING RETURNING id`
+  ).bind(ids[0], key, full, thumb, user.id, stamp(Date.now())).first();
+  if (!added && !(await db.prepare('SELECT 1 AS x FROM program_photos WHERE key = ?').bind(key).first())) fail(400, `A program can have up to ${MAX_PHOTOS} photos.`);
+  return json({ photos: await listPhotos(db, ids[0]) }, 201);
+});
+
+route('DELETE', '/photos/:id', 'admin', async ({ db, ids }) => {
+  await db.prepare('DELETE FROM program_photos WHERE id = ?').bind(ids[0]).run();
+  return json({ ok: true });
+});
+
+// A photo never changes, so the device may keep it, but only for the login it was given to: logging out changes the cookie.
+for (const size of ['full', 'thumb']) route('GET', `/photos/:id/${size}`, 'admin', async ({ db, ids }) => {
+  const photo = await db.prepare(`SELECT ${size} AS data FROM program_photos WHERE id = ?`).bind(ids[0]).first() || fail(404, 'That photo no longer exists.');
+  return new Response(Uint8Array.fromBase64(photo.data), { headers: {
+    'Content-Type': 'image/jpeg', 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'private, max-age=31536000, immutable', Vary: 'Cookie',
+  } });
 });
 
 // ----- responsibilities -----
@@ -364,8 +455,7 @@ const skipped = async (db, programId) =>
   (await db.prepare('SELECT responsibility_id FROM program_skips WHERE program_id = ?').bind(programId).all()).results.map((r) => r.responsibility_id);
 
 route('GET', '/programs/:id/team', 'admin', async ({ db, ids }) => {
-  const program = await db.prepare('SELECT id, name, date FROM programs WHERE id = ?').bind(ids[0]).first() || fail(404, 'That program no longer exists.');
-  return json({ ...program, responsibilities: (await db.prepare(RESPONSIBILITIES).all()).results, roles: await roles(db, ids[0]), skipped: await skipped(db, ids[0]) });
+  return json({ ...(await findProgram(db, ids[0])), responsibilities: (await db.prepare(RESPONSIBILITIES).all()).results, roles: await roles(db, ids[0]), skipped: await skipped(db, ids[0]) });
 });
 
 // on true gives the person the responsibility in this program, false takes it away.
@@ -409,8 +499,7 @@ function readAgendaItem(body) {
 }
 
 route('GET', '/programs/:id/agenda', 'admin', async ({ db, ids }) => {
-  const program = await db.prepare('SELECT id, name, date FROM programs WHERE id = ?').bind(ids[0]).first() || fail(404, 'That program no longer exists.');
-  return json({ ...program, items: await agenda(db, ids[0]) });
+  return json({ ...(await findProgram(db, ids[0])), items: await agenda(db, ids[0]) });
 });
 
 // A new item goes to the end.
@@ -496,11 +585,14 @@ route('POST', '/programs/:id/log', 'user', async ({ db, user, body, ids }) => {
   if (Number.isNaN(due)) fail(400, 'Choose when to call back.');
   const list = Array.isArray(body.person_ids) ? [...new Set(body.person_ids.filter(Number.isInteger))] : [];
   if (!list.length) fail(400, 'Choose at least one person.');
-  if (!(await db.prepare('SELECT 1 AS x FROM programs WHERE id = ?').bind(ids[0]).first())) fail(404, 'That program no longer exists.');
+  const program = await findProgram(db, ids[0]);
   // When it happened, as the device recorded it. Anything odd (the future, long ago) counts as now.
   const said = Date.parse(body.at), at = stamp(said > Date.now() - 30 * 864e5 && said < Date.now() + 3e5 ? said : Date.now());
   const people = JSON.stringify(list);
   if (!user.is_admin) {
+    // Something recorded offline before the end still counts, even though it arrives after it.
+    if (program.ended_at && at > program.ended_at) fail(403, 'This program has ended.');
+    if (program.planned) fail(403, 'This program has not started yet.');
     const { n } = await db.prepare(
       `SELECT COUNT(*) AS n FROM entries WHERE program_id = ?1 AND caller_id = ?2 AND status <> 'attended' AND person_id IN (SELECT value FROM json_each(?3))`
     ).bind(ids[0], user.id, people).first();

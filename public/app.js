@@ -24,7 +24,12 @@ const app = document.getElementById('app');
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
-const showDate = (d) => (d ? new Date(d + 'T00:00:00').toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) : 'No date yet');
+// A date may be only a month (YYYY-MM), when the day of a planned program is not decided.
+const showDate = (d) => (!d ? 'No date yet' : new Date((d.length === 7 ? d + '-01' : d) + 'T00:00:00').toLocaleDateString('en-IN', { ...(d.length > 7 && { day: 'numeric' }), month: 'short', year: 'numeric' }));
+const isoDay = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const STAGE = { planned: 'Planned', running: 'Running', ended: 'Ended' };
+const stageOf = (g) => (g.ended_at ? 'ended' : g.planned ? 'planned' : 'running');
+const isOver = (g) => !!g.date && g.date < isoDay(new Date()).slice(0, g.date.length);
 const digits = (s) => String(s ?? '').replace(/\D/g, '');
 
 // Must match the desktop breakpoint in app.css.
@@ -97,7 +102,7 @@ async function request(method, path, body, op) {
   let res;
   try {
     res = await fetch('/api' + path, {
-      method, headers: { ...(body && { 'Content-Type': 'application/json' }), ...(op && { 'X-Op': op }) }, body: body && JSON.stringify(body), signal: AbortSignal.timeout(20000),
+      method, headers: { ...(body && { 'Content-Type': 'application/json' }), ...(op && { 'X-Op': op }) }, body: body && JSON.stringify(body), signal: AbortSignal.timeout(path.endsWith('/photos') ? 120000 : 20000),
     });
   } catch (e) { setOnline(false); throw e; }
   setOnline(true);
@@ -488,7 +493,7 @@ function wireTools(f, defs, changed) {
   return relabel;
 }
 
-const screens = { programs: programsScreen, program: programScreen, team: teamScreen, agenda: agendaScreen, calls: callsScreen, people: peopleScreen, logins: loginsScreen, overview: overviewScreen };
+const screens = { programs: programsScreen, calendar: calendarScreen, program: programScreen, team: teamScreen, agenda: agendaScreen, report: reportScreen, calls: callsScreen, people: peopleScreen, logins: loginsScreen, overview: overviewScreen };
 let visit = 0, shown = null, touched = false;
 for (const type of ['pointerdown', 'keydown', 'wheel', 'touchstart']) addEventListener(type, () => { touched = true; }, { capture: true, passive: true });
 const MISSING = Symbol('not saved on this device');
@@ -538,7 +543,7 @@ async function go() {
 
 // Back undoes "going into" something. It never retraces every tab that was looked at: moving between the
 // main screens, or between a program's pages, replaces the current step, and only opening a program adds one.
-const depth = (hash) => (/^#\/(program|team|agenda)\//.test(hash) ? 1 : 0);
+const depth = (hash) => (/^#\/(program|team|agenda|report)\//.test(hash) ? 1 : 0);
 let landing = null;
 function visitHash(to) {
   const from = location.hash;
@@ -603,7 +608,9 @@ async function keepForOffline() {
   try {
     if (!me.is_admin) return void await api('GET', '/my-calls');
     const [programs] = await Promise.all([api('GET', '/programs'), api('GET', '/people'), api('GET', '/my-calls')]);
-    for (const g of programs.slice(0, 6)) await Promise.all(['', '/team', '/agenda'].map((page) => api('GET', `/programs/${g.id}${page}`)));
+    await api('GET', '/term');
+    const first = { running: 0, planned: 1, ended: 2 };
+    for (const g of [...programs].sort((a, b) => first[stageOf(a)] - first[stageOf(b)]).slice(0, 8)) await Promise.all(['', '/team', '/agenda', '/report'].map((page) => api('GET', `/programs/${g.id}${page}`)));
   } catch { /* whatever loaded is kept */ }
 }
 if ('serviceWorker' in navigator) {
@@ -620,10 +627,23 @@ if ('serviceWorker' in navigator) {
 
 // ---------- programs ----------
 
+const programsSwitch = (on) => `<nav class="switch" aria-label="Programs">${[['programs', 'List'], ['calendar', 'Calendar']].map(([k, label]) => `<a href="#/${k}"${k === on ? ' aria-current="page"' : ''}>${label}</a>`).join('')}</nav>`;
+// Soonest first. Ones with only a month come after the dated ones of that month, ones without a date last.
+const dateKey = (g) => (g.date ? g.date.padEnd(10, '~') : '~');
+const byDate = (a, b) => dateKey(a).localeCompare(dateKey(b)) || a.id - b.id;
+// One program on one line: when it is, and what matters at its stage.
+const programLine = (g) => {
+  const stage = stageOf(g);
+  const tag = stage === 'ended' ? (g.reported ? 'Report submitted' : '<b>Report needed</b>') : stage === 'running' && isOver(g) ? '<b>Not ended yet</b>' : STAGE[stage];
+  return `<a class="over" href="#/${stage === 'ended' ? 'report' : 'program'}/${g.id}"><i class="mark ${stage}"></i><span class="grow"><span class="name">${esc(g.name)}</span>
+    <small>${[showDate(g.date), stage === 'ended' && `${g.counts.attended || 0} attended`, g.photos && `${g.photos} photo${g.photos === 1 ? '' : 's'}`].filter(Boolean).join(' · ')}</small></span>
+    <span class="tag">${tag}</span>${icon('next')}</a>`;
+};
+
 async function programsScreen(_, current) {
   const [programs] = await Promise.all([api('GET', '/programs'), loadPeople()]);
   if (!current()) return;
-  const items = programs.map((g) => {
+  const items = programs.filter((g) => stageOf(g) === 'running').map((g) => {
     // People nobody has touched yet have no entry, so they are whoever is left over.
     const counts = Object.fromEntries(STATUS_ORDER.map((s) => [s, g.counts[s] || 0]));
     counts.new = people.length - STATUS_ORDER.slice(1).reduce((n, s) => n + counts[s], 0);
@@ -632,22 +652,126 @@ async function programsScreen(_, current) {
       <div class="figures">${STATUS_ORDER.map((s) => `<div class="stat k-${s}"><b>${counts[s]}</b><span><span class="dot"></span>${STATUS[s]}</span></div>`).join('')}</div>
       <p class="small muted">${g.assigned} of ${people.length} assigned to a caller</p></a>`;
   }).join('');
-  frame('programs', `<div class="head"><h1>Programs</h1><button class="btn primary" id="new">New program</button></div>
-    ${items ? `<div class="programs">${items}</div>` : '<p class="empty">No programs yet. Create one and everyone in the register is ready to be called.</p>'}`);
+  // A program that is over needs less room: how it went, and what is still missing from its record.
+  const over = programs.filter((g) => g.ended_at).map((g) => programLine(g)).join('');
+  const ahead = programs.filter((g) => stageOf(g) === 'planned').sort(byDate).map((g) => programLine(g)).join('');
+  frame('programs', `<div class="head"><h1>Programs</h1><button class="btn primary" id="new">New program</button></div>${programsSwitch('programs')}
+    ${items ? `<div class="programs">${items}</div>` : `<p class="empty">${over || ahead ? 'No program is running now.' : 'No programs yet.'} Create one and everyone in the register is ready to be called.</p>`}
+    ${ahead ? `<section class="group"><h2>Planned</h2><div>${ahead}</div></section>` : ''}
+    ${over ? `<section class="group"><h2>Ended</h2><div>${over}</div></section>` : ''}`);
   drawBars(app);
   $('#new').onclick = async () => { const p = await programForm(); if (p) visitHash(`#/program/${p.id}`); };
 }
 
-function programForm(p) {
+// ---------- the year ----------
+
+const monthName = (key, style = 'long') => new Date(key + '-01T00:00:00').toLocaleDateString('en-IN', { month: style });
+const shiftMonth = (key, by) => { const d = new Date(Number(key.slice(0, 4)), Number(key.slice(5)) - 1 + by, 1); return isoDay(d).slice(0, 7); };
+// The days of a month under their weekdays (weeks start on Sunday). cell(day) draws one, given YYYY-MM-DD.
+function monthDays(key, cell) {
+  const first = new Date(key + '-01T00:00:00'), n = new Date(first.getFullYear(), first.getMonth() + 1, 0).getDate();
+  return '<i></i>'.repeat(first.getDay()) + Array.from({ length: n }, (_, i) => cell(`${key}-${String(i + 1).padStart(2, '0')}`, i + 1)).join('');
+}
+const dayClass = (day, on, term) => [on.length && `on ${['running', 'planned', 'ended'].find((s) => on.some((g) => stageOf(g) === s))}`, day === isoDay(new Date()) && 'today', term.start && (day < term.start || day > term.end) && 'out'].filter(Boolean).join(' ');
+
+function termDialog(term) {
+  return dialog(`${dialogHead('Current term', 'The calendar shows how far along it is and which days are outside it.')}<form class="grid2">
+    <label class="field">Starts<input name="start" type="date" value="${esc(term.start)}" required></label><label class="field">Ends<input name="end" type="date" value="${esc(term.end)}" required></label>
+    <p class="error wide" role="alert"></p><div class="actions wide">${term.start ? '<button class="btn danger" type="button" data-clear>Remove</button>' : ''}<button class="btn primary">Save</button></div></form>`, (d, close) => {
+    onSubmit($('form', d), async (f) => close(await api('PUT', '/term', f)));
+    if (term.start) $('[data-clear]', d).onclick = async () => { try { close(await api('PUT', '/term', {})); } catch (e) { toast(e.message); } };
+  });
+}
+
+async function calendarScreen(_, current) {
+  const [programs, saved] = await Promise.all([api('GET', '/programs'), api('GET', '/term')]);
+  if (!current()) return;
+  const thisYear = new Date().getFullYear(), at = (key) => programs.filter((g) => g.date?.startsWith(key)).sort(byDate);
+  let term = saved, year = recall('calendar')?.year || thisYear;
+  frame('programs', `<div class="head"><h1>Programs</h1><button class="btn primary" id="new">Plan program</button></div>${programsSwitch('calendar')}
+    <div class="yearbar"><button class="btn square" data-by="-1" aria-label="Year before">${icon('back')}</button><h2 id="year" aria-live="polite"></h2><button class="btn square" data-by="1" aria-label="Year after">${icon('next')}</button></div>
+    <button class="term" id="term"></button>
+    <div class="planner"><div><div class="year" id="months"></div>
+      <p class="key small muted"><span><i class="mark planned"></i>Planned</span><span><i class="mark running"></i>Running</span><span><i class="mark ended"></i>Ended</span></p></div>
+      <div id="schedule"></div></div>`);
+
+  const drawTerm = () => {
+    const today = isoDay(new Date()), days = (a, b) => Math.round((Date.parse(b) - Date.parse(a)) / 864e5);
+    if (!term.start) { $('#term').innerHTML = `<span class="grow"><b>Set the current term</b><small>Its start and end date</small></span>${icon('next')}`; return; }
+    const mine = programs.filter((g) => g.date && g.date >= term.start.slice(0, g.date.length) && g.date <= term.end.slice(0, g.date.length)), n = (s) => mine.filter((g) => stageOf(g) === s).length;
+    const left = days(today, term.end), when = today < term.start ? `Starts in ${days(today, term.start)} days` : left < 0 ? 'This term is over' : left ? `${left} days left` : 'Last day';
+    $('#term').innerHTML = `<span class="grow"><b>Term: ${showDate(term.start)} to ${showDate(term.end)}</b><small>${[when, `${n('ended')} done`, n('running') && `${n('running')} running`, `${n('planned')} planned`].filter(Boolean).join(' · ')}</small>
+      <progress max="${days(term.start, term.end)}" value="${Math.min(Math.max(days(term.start, today), 0), days(term.start, term.end))}" aria-label="How far along the term is"></progress></span>${icon('next')}`;
+  };
+  const draw = () => {
+    remember('calendar', { year });
+    $('#year').textContent = year;
+    const months = Array.from({ length: 12 }, (_, i) => `${year}-${String(i + 1).padStart(2, '0')}`), now = isoDay(new Date()).slice(0, 7);
+    $('#months').innerHTML = months.map((key) => {
+      const mine = at(key);
+      return `<button data-month="${key}" aria-label="${monthName(key)} ${year}, ${mine.length} program${mine.length === 1 ? '' : 's'}"${key === now ? ' class="now"' : ''}><b>${monthName(key, 'short')}${mine.filter((g) => g.date.length === 7).map((g) => `<i class="mark ${stageOf(g)}"></i>`).join('')}</b>
+        <span class="days">${monthDays(key, (day, n) => `<i class="${dayClass(day, mine.filter((g) => g.date === day), term)}">${n}</i>`)}</span></button>`;
+    }).join('');
+    const undated = programs.filter((g) => !g.date && !g.ended_at), full = months.filter((key) => at(key).length);
+    $('#schedule').innerHTML = full.map((key) => `<section><h3>${monthName(key)}</h3><div>${at(key).map(programLine).join('')}</div></section>`).join('')
+      + (undated.length ? `<section><h3>No date yet</h3><div>${undated.map(programLine).join('')}</div></section>` : '')
+      || `<p class="empty">Nothing in ${year} yet. Tap a month to plan something.</p>`;
+  };
+  const plan = async (date) => {
+    const p = await programForm(null, { date, planned: true });
+    if (!p || !current()) return;
+    programs.push({ ...p, counts: {}, photos: 0, reported: 0 });
+    if (p.date) year = Number(p.date.slice(0, 4));
+    drawTerm(); draw();
+    toast(`${p.name} ${p.planned ? 'planned' : 'created'}`, 'Open', async () => visitHash(`#/program/${p.id}`));
+  };
+  // One month, large enough to tap a day: a free day plans something on it, a day with a program opens it.
+  const openMonth = async (key) => {
+    const day = await dialog('', (d, close) => {
+      const show = () => {
+        const mine = at(key);
+        $('.sheet', d).innerHTML = `${dialogHead(`${monthName(key)} ${key.slice(0, 4)}`, 'Tap a day to plan a program on it.')}
+          <div class="month"><div class="week muted small">${['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'].map((w) => `<span>${w}</span>`).join('')}</div><div class="days">${monthDays(key, (day, n) => {
+            const on = mine.filter((g) => g.date === day);
+            return `<button data-day="${day}" class="${dayClass(day, on, term)}" aria-label="${showDate(day)}${on.length ? ': ' + esc(on.map((g) => g.name).join(', ')) : ', plan a program'}">${n}</button>`;
+          })}</div></div>
+          ${mine.length ? `<div>${mine.map(programLine).join('')}</div>` : ''}
+          <div class="step"><button class="btn square" data-by="-1" aria-label="Month before">${icon('back')}</button><button class="btn primary" data-day="${key}">Plan in ${monthName(key)}</button><button class="btn square" data-by="1" aria-label="Month after">${icon('next')}</button></div>`;
+      };
+      d.addEventListener('click', (e) => {
+        const by = e.target.closest('[data-by]'), b = e.target.closest('[data-day]');
+        if (by) { key = shiftMonth(key, Number(by.dataset.by)); return show(); }
+        if (!b) return;
+        const on = at(key).filter((g) => g.date === b.dataset.day && g.date.length > 7);
+        on.length === 1 ? visitHash(`#/${stageOf(on[0]) === 'ended' ? 'report' : 'program'}/${on[0].id}`) : on.length ? null : close(b.dataset.day);
+      });
+      show();
+    });
+    if (Number(key.slice(0, 4)) !== year && current()) { year = Number(key.slice(0, 4)); draw(); }
+    if (day && current()) plan(day);
+  };
+  $('.yearbar').onclick = (e) => { const b = e.target.closest('[data-by]'); if (b) { year += Number(b.dataset.by); draw(); } };
+  $('#year').onclick = () => { year = thisYear; draw(); };
+  $('#months').onclick = (e) => { const b = e.target.closest('[data-month]'); if (b) openMonth(b.dataset.month); };
+  $('#term').onclick = async () => { const t = await termDialog(term); if (t) { term = t; if (current()) { drawTerm(); draw(); } } };
+  $('#new').onclick = () => plan();
+  drawTerm(); draw();
+}
+
+function programForm(p, start = {}) {
+  const date = p ? p.date : start.date;
   return dialog(`${dialogHead(p ? 'Edit program' : 'New program')}<form class="grid2">
     <label class="field wide">Name<input name="name" value="${esc(p?.name)}" required maxlength="200"></label>
-    <label class="field wide">Date<input name="date" type="date" value="${esc(p?.date)}"></label>
+    <label class="field wide">Date<input name="date" type="date" value="${date?.length === 7 ? date + '-01' : esc(date)}"></label>
+    <label class="check wide"><input type="checkbox" name="loose"${date?.length === 7 ? ' checked' : ''}>Only the month is decided</label>
+    ${p ? '' : `<label class="check wide"><input type="checkbox" name="planned"${start.planned ? ' checked' : ''}><span>Plan it for later<small>Callers don't see it until you start it.</small></span></label>`}
     <p class="error wide" role="alert"></p>
     <div class="actions wide">${p ? '<button class="btn danger" type="button" data-delete>Delete program</button>' : ''}<button class="btn primary">Save</button></div></form>`,
   (d, close) => {
-    onSubmit($('form', d), async (f) => close(await api(p ? 'PUT' : 'POST', p ? `/programs/${p.id}` : '/programs', f)));
+    onSubmit($('form', d), async (f) => close(await api(p ? 'PUT' : 'POST', p ? `/programs/${p.id}` : '/programs',
+      { name: f.name, date: f.loose ? f.date.slice(0, 7) : f.date, planned: !!f.planned })));
     if (p) $('[data-delete]', d).onclick = async () => {
-      if (!(await confirmDialog(`Delete ${p.name}?`, 'Its callers and everything recorded for it will be deleted. This cannot be undone.', 'Delete program'))) return;
+      if (!(await confirmDialog(`Delete ${p.name}?`, 'Its callers, its report and photos, and everything else recorded for it will be deleted. This cannot be undone.', 'Delete program'))) return;
       try { await api('DELETE', `/programs/${p.id}`); close({ deleted: true }); } catch (e) { toast(e.message); }
     };
   });
@@ -845,10 +969,11 @@ function followSheet(ctx, queue, first, reached, instant) {
   });
 }
 
+const programWhen = (g) => `${showDate(g.date)}${stageOf(g) === 'running' ? '' : ` · ${STAGE[stageOf(g)]}`}`;
 // The top of each of a program's pages: its name and date, the page's own button, and the switch between pages.
-const programHead = (program, page, action = '') => `<div><a class="back" href="#/programs">${icon('back')}Programs</a><div class="head"><div><h1>${esc(program.name)}</h1><p class="muted">${showDate(program.date)}</p></div>
+const programHead = (program, page, action = '') => `<div><a class="back" href="#/programs">${icon('back')}Programs</a><div class="head"><div><h1>${esc(program.name)}</h1><p class="muted" id="when">${programWhen(program)}</p></div>
       ${action}</div></div>
-    <nav class="switch fit" aria-label="Program">${[['program', 'Follow-up'], ['team', 'Responsibilities'], ['agenda', 'Agenda']].map(([k, label]) => `<a href="#/${k}/${program.id}"${k === page ? ' aria-current="page"' : ''}>${label}</a>`).join('')}</nav>`;
+    <nav class="switch fit" aria-label="Program">${[['program', 'Follow-up'], ['team', 'Responsibilities'], ['agenda', 'Agenda'], ['report', 'Report']].map(([k, label]) => `<a href="#/${k}/${program.id}"${k === page ? ' aria-current="page"' : ''}>${label}</a>`).join('')}</nav>`;
 
 async function programScreen(id, current) {
   const [program] = await Promise.all([api('GET', `/programs/${id}`), loadPeople()]);
@@ -878,6 +1003,7 @@ async function programScreen(id, current) {
     return [['none', 'Not assigned'], ...ids.map((i) => [String(i), nameOf(i)]).sort((a, b) => a[1].localeCompare(b[1]))];
   };
   frame('programs', `${programHead(program, 'program', `<button class="btn square" id="more" aria-label="More">${icon('more')}</button>`)}
+    ${program.planned || (stageOf(program) === 'running' && isOver(program)) ? `<div class="notice" id="status">${stageNotice(program)}</div>` : ''}
     <div id="bar"></div>
     ${tools(defs, '<div class="chips" id="counts" role="group" aria-label="Filter by status"></div>')}
     <div class="listhead"><label class="check"><input class="tick" type="checkbox" id="all" aria-label="Select everyone shown"><span id="shown"></span></label><span class="side"><button class="link" id="sort">Sort</button><button class="link" id="select">Select</button></span></div>
@@ -997,10 +1123,16 @@ async function programScreen(id, current) {
     if (e.target.closest('[data-assign]')) chooseCaller([...chosen]);
     if (e.target.closest('[data-record]')) recordFor([...chosen]);
   };
+  const moveTo = async (stage) => {
+    const r = await setStage(program, stage, people.filter((p) => ctx.entry(p.id).status === 'attended').length);
+    if (r && current()) r.ended_at ? visitHash(`#/report/${id}`) : go();
+  };
+  if ($('#status')) $('#status').onclick = (e) => { const b = e.target.closest('[data-stage]'); if (b) moveTo(b.dataset.stage); };
   $('#more').onclick = async () => {
-    const todo = await dialog(`${dialogHead(program.name)}<div class="menu"><button data-do="edit"><span class="grow">Edit name or date</span>${icon('next')}</button><button data-do="export"><span class="grow">Download Excel</span><span class="muted">${plural(visible().length)}</span></button></div>`,
+    const todo = await dialog(`${dialogHead(program.name)}<div class="menu"><button data-do="edit"><span class="grow">Edit name or date</span>${icon('next')}</button>${Object.entries({ planned: { running: 'Start program' }, running: { ended: 'End program', planned: 'Move back to planned' }, ended: { running: 'Open again' } }[stageOf(program)]).map(([to, label]) => `<button data-do="${to}"><span class="grow">${label}</span>${icon('next')}</button>`).join('')}<button data-do="export"><span class="grow">Download Excel</span><span class="muted">${plural(visible().length)}</span></button></div>`,
       (d, close) => { $$('[data-do]', d).forEach((b) => { b.onclick = () => close(b.dataset.do); }); });
     if (todo === 'export') exportExcel();
+    if (todo in STAGE) moveTo(todo);
     if (todo === 'edit') { const r = await programForm(program); if (r) r.deleted ? visitHash('#/programs') : go(); }
   };
   const stamp = (iso) => (iso ? `${new Date(iso).toLocaleDateString('en-IN', { dateStyle: 'medium' })}, ${clock(new Date(iso))}` : '');
@@ -1097,6 +1229,173 @@ async function agendaScreen(id, current) {
     if (!moving && e.target.closest('[data-edit]')) save(await agendaForm(id, items[i]));
   };
   draw();
+}
+
+// ---------- after a program: ending it, its report and photos ----------
+
+// Where a program stands and the one step that comes next.
+function stageNotice(g, came = '') {
+  const [title, text, to, label] = {
+    planned: ['Planned', 'Callers don\'t see it yet. Prepare the callers, responsibilities and agenda, then start it.', 'running', 'Start program'],
+    running: [isOver(g) ? 'The date has passed' : 'Running', `${isOver(g) ? 'End it when it is over, then submit the report.' : 'Callers can see it.'} ${came}`, 'ended', 'End program'],
+    ended: [g.ended_at && `Ended ${showDate(isoDay(new Date(g.ended_at)))}, ${clock(new Date(g.ended_at))}`, came, 'running', 'Open again'],
+  }[stageOf(g)];
+  return `<div><h2>${title}</h2><p class="muted">${text}</p></div><button class="btn${to === 'running' && g.ended_at ? '' : ' primary'}" data-stage="${to}">${label}</button>`;
+}
+// Moves a program to another stage. Resolves to the program as it now is, or nothing if they changed their mind.
+async function setStage(program, stage, attended) {
+  if (stage === 'ended' && !(await confirmDialog(`End ${program.name}?`, `It leaves the callers' lists and moves to Ended. Nothing is deleted, and you can open it again.${attended ? '' : ' Nobody is marked as attended yet; you can still do that afterwards.'}`, 'End program'))) return;
+  try {
+    const now = await api('PUT', `/programs/${program.id}/stage`, { stage });
+    toast({ planned: 'Moved back to planned', running: program.ended_at ? 'Program is open again' : 'Program started. Callers can see it now.', ended: 'Program ended' }[stage]);
+    return now;
+  } catch (e) { toast(e.message); }
+}
+
+// Shrinks a photo on the device: quicker to send, and it leaves behind the place and camera details stored in the file.
+async function readPhoto(file) {
+  const img = await createImageBitmap(file).catch(() => null);
+  if (!img) throw new Error(`${file.name} could not be read as a photo, so it was not added.`);
+  const jpeg = (limit, ...tries) => {
+    let out;
+    for (const [side, quality] of tries) {
+      const c = document.createElement('canvas'), k = Math.min(1, side / Math.max(img.width, img.height)), g = c.getContext('2d');
+      c.width = Math.max(1, Math.round(img.width * k)); c.height = Math.max(1, Math.round(img.height * k));
+      g.imageSmoothingQuality = 'high'; g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(img, 0, 0, c.width, c.height);
+      out = c.toDataURL('image/jpeg', quality).split(',')[1];
+      if (out.length <= limit) break;
+    }
+    return out;
+  };
+  const photo = { full: jpeg(900000, [1600, .82], [1600, .7], [1280, .65], [1000, .5]), thumb: jpeg(120000, [480, .72], [400, .5]) };
+  img.close();
+  return photo;
+}
+
+function photoDialog(name, photos, first, remove) {
+  let i = first;
+  return dialog('', (d, close) => {
+    const draw = () => {
+      const p = photos()[i];
+      if (!p) return close();
+      const n = photos().length;
+      $('.sheet', d).innerHTML = `${dialogHead(`Photo ${i + 1} of ${n}`, `Added${p.by_name ? ` by ${p.by_name}` : ''}, ${new Date(p.at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}`)}
+        <div class="photo"><img src="/api/photos/${p.id}/thumb" alt="Photo ${i + 1} of ${n}"></div>
+        <div class="actions"><button class="btn danger" data-remove>Delete</button><a class="btn" href="/api/photos/${p.id}/full" download="${esc(name.replace(/[^\p{L}\p{N} _-]/gu, ''))} ${i + 1}.jpg">Download</a></div>
+        ${n > 1 ? `<div class="step"><button class="btn square" data-by="-1" aria-label="Previous photo"${i ? '' : ' disabled'}>${icon('back')}</button><span class="grow"></span><button class="btn square" data-by="1" aria-label="Next photo"${i < n - 1 ? '' : ' disabled'}>${icon('next')}</button></div>` : ''}`;
+      // The small one is there at once; the sharp one takes its place when it has arrived.
+      const sharp = new Image(), shown = $('.photo img', d);
+      sharp.onload = () => { if (shown.isConnected) shown.src = sharp.src; };
+      sharp.src = `/api/photos/${p.id}/full`;
+    };
+    d.addEventListener('click', async (e) => {
+      const by = e.target.closest('[data-by]');
+      if (by) { i += Number(by.dataset.by); return draw(); }
+      if (e.target.closest('[data-remove]') && (await confirmDialog('Delete this photo?', 'This cannot be undone.', 'Delete photo'))) {
+        try { await remove(photos()[i].id); i = Math.min(i, photos().length - 1); draw(); } catch (err) { toast(err.message); }
+      }
+    });
+    d.addEventListener('keydown', (e) => { const by = { ArrowLeft: -1, ArrowRight: 1 }[e.key]; if (by && photos()[i + by]) { i += by; draw(); } });
+    draw();
+  }, 'viewer');
+}
+
+async function reportScreen(id, current) {
+  const page = await api('GET', `/programs/${id}/report`);
+  if (!current()) return;
+  // What they are writing is kept on this device until it is submitted, so a phone call or a lost connection costs nothing.
+  const DRAFT = `draft:report:${id}`, draft = () => recall(DRAFT, 30 * 864e5);
+  let { report, photos } = page, editing = !report || draft()?.version === report.version;
+  let sending = []; // photos on their way: { key, file, preview, error }
+  frame('programs', `${programHead(page, 'report')}
+    <div class="notice" id="status"></div>
+    <div class="wrapup"><section id="report"></section><section id="photos"></section></div>`);
+
+  const drawStatus = () => {
+    $('#when').textContent = programWhen(page);
+    const came = page.attended ? `${plural(page.attended)} attended.` : `Nobody is marked as attended yet. <a href="#/program/${id}">Mark attendance</a>`;
+    $('#status').innerHTML = stageNotice(page, came);
+  };
+  const drawReport = () => {
+    const mine = draft(), behind = !editing && mine && report;
+    $('#report').innerHTML = editing
+      ? `<h2>Report</h2><form><textarea name="text" aria-label="Report" maxlength="20000" required placeholder="How did it go? What was covered, who spoke, what was decided, and anything to do next.">${esc(mine?.text ?? report?.text)}</textarea>
+          <p class="error" role="alert"></p><div class="actions">${report ? '<button class="btn" type="button" data-cancel>Cancel</button>' : ''}<button class="btn primary">${report ? 'Save report' : 'Submit report'}</button></div></form>`
+      : `<div class="title"><h2>Report</h2><span class="side"><button class="link" data-text>Export</button><button class="link" data-edit>Edit</button></span></div>
+          ${behind ? '<p class="draft">Your own version was not saved, because someone else saved this one first. <button class="link" data-mine>Continue with mine</button></p>' : ''}
+          <p class="prose">${esc(report.text)}</p><p class="small muted">Submitted${report.by_name ? ` by ${esc(report.by_name)}` : ''}, ${new Date(report.at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}, ${clock(new Date(report.at))}</p>`;
+    if (!editing) return;
+    $('#report textarea').oninput = (e) => remember(DRAFT, e.target.value.trim() ? { text: e.target.value, version: report?.version || 0 } : null);
+    onSubmit($('#report form'), async (f) => {
+      try { ({ report } = await api('PUT', `/programs/${id}/report`, { text: f.text, version: report?.version || 0 })); }
+      catch (e) {
+        if (e.status !== 409) throw e;
+        // Theirs is shown, and what was written here is still in the draft.
+        toast(e.message);
+        ({ report } = await api('GET', `/programs/${id}/report`));
+        editing = false;
+        if (current()) drawReport();
+        return;
+      }
+      remember(DRAFT, null); editing = false;
+      toast('Report submitted');
+      if (current()) drawReport();
+    });
+  };
+  const drawPhotos = () => {
+    const busy = sending.filter((s) => !s.error).length;
+    $('#photos').innerHTML = `<div class="title"><h2>Photos</h2><span class="muted small">${busy ? `Adding ${busy}…` : photos.length || ''}</span></div>
+      <div class="photos">${photos.map((p, i) => `<button data-photo="${i}"><img src="/api/photos/${p.id}/thumb" loading="lazy" alt="Photo ${i + 1} of ${photos.length}"></button>`).join('')}${
+      sending.map((s) => `<button data-retry="${s.key}" class="${s.error ? 'failed' : 'busy'}"${s.error ? ` aria-label="Not added. Try again"` : ' disabled aria-label="Adding"'}>${s.preview ? `<img src="${s.preview}" alt="">` : ''}<span>${s.error ? 'Try again' : ''}</span></button>`).join('')}
+        <label class="add"><input type="file" accept="image/*" multiple>${icon('plus')}<span>Add photos</span></label></div>`;
+  };
+
+  let working = false;
+  async function sendPhotos() {
+    if (working) return;
+    working = true;
+    for (let s; (s = sending.find((x) => !x.error));) {
+      try {
+        // Trying again would not help a file that is not a photo, so it is left out.
+        s.photo ||= await readPhoto(s.file).catch((e) => { sending = sending.filter((x) => x !== s); throw e; });
+        s.preview = `data:image/jpeg;base64,${s.photo.thumb}`;
+        if (current()) drawPhotos();
+        ({ photos } = await api('POST', `/programs/${id}/photos`, { key: s.key, ...s.photo }));
+        sending = sending.filter((x) => x !== s);
+      } catch (e) { s.error = e.message; toast(e.message); }
+      if (current()) drawPhotos();
+    }
+    working = false;
+  }
+
+  $('#status').onclick = async (e) => {
+    const b = e.target.closest('[data-stage]'), now = b && await setStage(page, b.dataset.stage, page.attended);
+    if (now) { Object.assign(page, { ended_at: now.ended_at, planned: now.planned }); if (current()) drawStatus(); }
+  };
+  $('#report').onclick = (e) => {
+    const b = e.target.closest('button'); if (!b) return;
+    if ('text' in b.dataset) return textDialog([page.name, showDate(page.date), '', `Attended: ${page.attended}`, '', report.text].join('\n'));
+    if ('edit' in b.dataset) { remember(DRAFT, null); editing = true; }
+    else if ('mine' in b.dataset) { remember(DRAFT, { text: draft().text, version: report.version }); editing = true; }
+    else if ('cancel' in b.dataset) { remember(DRAFT, null); editing = false; }
+    else return;
+    drawReport();
+    if (editing) $('#report textarea').focus();
+  };
+  $('#photos').onchange = (e) => {
+    sending.push(...[...e.target.files].map((file) => ({ key: crypto.randomUUID(), file })));
+    drawPhotos(); sendPhotos();
+  };
+  $('#photos').onclick = async (e) => {
+    const b = e.target.closest('button'); if (!b) return;
+    if (b.dataset.retry) { const s = sending.find((x) => x.key === b.dataset.retry); if (s?.error) { s.error = null; drawPhotos(); sendPhotos(); } return; }
+    await photoDialog(page.name, () => photos, Number(b.dataset.photo), async (pid) => {
+      await api('DELETE', `/photos/${pid}`);
+      photos = photos.filter((p) => p.id !== pid);
+      if (current()) drawPhotos();
+    });
+  };
+  drawStatus(); drawReport(); drawPhotos();
 }
 
 // ---------- responsibilities ----------

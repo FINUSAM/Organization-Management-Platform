@@ -127,7 +127,7 @@ textarea { min-height: 5.5rem; resize: vertical; }
 .tag { font-size: .85rem; color: var(--muted); white-space: nowrap; }
 .col, .thead { display: none; }
 .listhead .side { display: flex; align-items: center; gap: .9rem; }
-.switch.fit { grid-auto-columns: auto; } .switch.fit a { padding: 0 .6rem; }
+.switch.fit { grid-auto-columns: auto; } .switch.fit a { padding: 0 .3rem; font-size: min(.9rem, 4vw); white-space: nowrap; }
 .item { display: flex; align-items: center; gap: .5rem; border-bottom: 1px solid var(--line); }
 .item .what { flex: 1; min-width: 0; display: flex; gap: .9rem; align-items: baseline; text-align: left; background: none; border: 0; padding: .95rem 0; min-height: 3.75rem; }
 .item .at { flex: none; width: 4.75rem; color: var(--muted); font-variant-numeric: tabular-nums; }
@@ -279,7 +279,7 @@ hr { border: 0; border-top: 1px solid var(--line); width: 100%; margin: .4rem 0;
   .duty { grid-template-columns: 15rem minmax(0, 1fr) auto; padding-inline: .75rem; margin-inline: -.75rem; width: calc(100% + 1.5rem); border-radius: .5rem; min-height: 3.75rem; }
   .duty:hover { background: var(--soft); }
   .duty .who { grid-column: 2; grid-row: 1; } .duty .icon { grid-column: 3; grid-row: 1; }
-  .switch.fit a { padding: 0 1.4rem; }
+  .switch.fit a { padding: 0 1.4rem; font-size: 1rem; }
   .item .what:hover .name { text-decoration: underline; text-underline-offset: .2em; }
   :root { --pad: 0rem; --bar: 0rem; }
   #app:has(.nav) { display: grid; grid-template-columns: 15rem minmax(0, 1fr); }
@@ -406,3 +406,70 @@ hr { border: 0; border-top: 1px solid var(--line); width: 100%; margin: .4rem 0;
 .btn[aria-busy=true]::after { content: ''; width: 1em; height: 1em; flex: none; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin .6s linear infinite; }
 @keyframes spin { to { rotate: 1turn; } }
 .boot { max-width: 40rem; margin: 0 auto; padding: 1.5rem 1.25rem; }
+
+/* the year. Stage is shown by shape, not colour: a ring is planned, solid is running, grey is over. */
+.mark { width: .7rem; height: .7rem; border-radius: 50%; flex: none; display: inline-block; }
+.mark.planned { box-shadow: inset 0 0 0 1.5px var(--ink); } .mark.running { background: var(--ink); } .mark.ended { background: var(--grey); }
+.yearbar { display: flex; align-items: center; justify-content: space-between; }
+.yearbar h2 { font-size: 1.4rem; font-variant-numeric: tabular-nums; cursor: pointer; }
+.term { display: flex; align-items: center; gap: .75rem; width: 100%; text-align: left; border: 0; background: var(--soft); border-radius: 1rem; padding: .9rem 1rem; }
+.term .grow { display: grid; gap: .15rem; } .term b { font-weight: 600; } .term small { color: var(--muted); font-size: .875rem; } .term .icon { color: var(--muted); }
+.term progress { appearance: none; width: 100%; height: .35rem; margin-top: .4rem; border: 0; border-radius: 1rem; overflow: hidden; background: var(--line); color: var(--ink); }
+.term progress::-webkit-progress-bar { background: var(--line); } .term progress::-webkit-progress-value { background: var(--ink); } .term progress::-moz-progress-bar { background: var(--ink); }
+.planner { display: grid; gap: 1.6rem; grid-template-columns: minmax(0, 1fr); }
+.year { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1rem .9rem; }
+.year > button { border: 0; background: none; padding: 0; text-align: left; align-self: start; display: grid; gap: .3rem; }
+.year b { display: flex; align-items: center; gap: .3rem; font-weight: 600; font-size: .95rem; } .year .now b { text-decoration: underline; text-underline-offset: .25em; text-decoration-thickness: 2px; }
+.year .mark { width: .5rem; height: .5rem; }
+.days, .week { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); }
+.year .days i { font-style: normal; font-size: .625rem; line-height: 1; aspect-ratio: 1; display: grid; place-items: center; border-radius: 50%; font-variant-numeric: tabular-nums; }
+.days .out { color: var(--grey); }
+.days .today { font-weight: 800; text-decoration: underline; text-underline-offset: .15em; }
+.days .on { font-weight: 700; } .days .planned { box-shadow: inset 0 0 0 1.5px var(--ink); } .days .running { background: var(--ink); color: var(--bg); } .days .ended { background: var(--line); }
+.key { display: flex; gap: 1.1rem; margin-top: 1rem; } .key span { display: flex; align-items: center; gap: .4rem; }
+#schedule { display: grid; gap: 1.5rem; align-content: start; }
+#schedule section { gap: .4rem; }
+.month { display: grid; gap: .3rem; } .week span { text-align: center; }
+.month .days { gap: .2rem; } .month .days button { border: 0; background: none; padding: 0; aspect-ratio: 1; max-height: 3rem; width: 100%; max-width: 3rem; justify-self: center; border-radius: 50%; font-variant-numeric: tabular-nums; }
+.month .days .planned { box-shadow: inset 0 0 0 1.5px var(--ink); } .month .days .running { background: var(--ink); } .month .days .ended { background: var(--line); }
+@media (hover: hover) { .month .days button:not(.on):hover { background: var(--soft); } .year > button:hover b { text-decoration: underline; text-underline-offset: .25em; } }
+
+/* after a program: its report and photos, and ended programs in the list */
+.notice { display: flex; align-items: center; gap: .75rem; background: var(--soft); border-radius: 1rem; padding: 1rem; }
+.notice h2 { font-size: 1.05rem; }
+.notice > div { flex: 1; min-width: 0; display: grid; gap: .15rem; }
+.notice .btn:not(.primary) { background: var(--bg); }
+.wrapup { display: grid; gap: 2rem; grid-template-columns: minmax(0, 1fr); margin-top: .4rem; }
+.title { display: flex; align-items: center; justify-content: space-between; min-height: 2rem; }
+.title .side { display: flex; gap: 1.1rem; }
+#report form { display: grid; gap: .8rem; }
+#report textarea { min-height: 11rem; field-sizing: content; line-height: 1.5; padding: .8rem .95rem; }
+.prose { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 65ch; }
+.draft { background: var(--soft); border-radius: .75rem; padding: .8rem 1rem; }
+.photos { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .4rem; }
+.photos > * { position: relative; aspect-ratio: 1; border: 0; padding: 0; border-radius: .6rem; overflow: hidden; background: var(--soft); }
+.photos img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.photos .add { display: grid; place-content: center; justify-items: center; gap: .2rem; cursor: pointer; color: var(--muted); font-size: .875rem; }
+.photos .add input { position: absolute; inset: 0; opacity: 0; min-height: 0; cursor: pointer; }
+.photos .add:active { opacity: .5; }
+.photos .add:focus-within { outline: 2px solid var(--ink); outline-offset: 2px; }
+.photos .busy img, .photos .failed img { opacity: .35; }
+.photos .busy, .photos .failed { cursor: default; } .photos .failed { cursor: pointer; }
+.photos .busy span, .photos .failed span { position: absolute; inset: 0; margin: auto; display: grid; place-content: center; font-size: .875rem; font-weight: 600; }
+.photos .busy span { width: 1.4rem; height: 1.4rem; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin .7s linear infinite; }
+.photo { display: grid; place-items: center; background: var(--soft); border-radius: .75rem; overflow: hidden; height: 58dvh; }
+.photo img { width: 100%; height: 100%; min-height: 0; object-fit: contain; }
+.grow { flex: 1; min-width: 0; }
+.group { margin-top: 1rem; }
+.check small { display: block; color: var(--muted); font-size: .875rem; }
+.over { display: flex; align-items: center; gap: .75rem; padding: .8rem 0; min-height: 4.1rem; border-top: 1px solid var(--line); text-decoration: none; }
+.over .grow { display: grid; } .over small { color: var(--muted); font-size: .875rem; }
+.over .tag b { color: var(--ink); font-weight: 600; } .over .icon { color: var(--muted); }
+@media (min-width: 1024px) {
+  .planner { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 3.5rem; }
+  .year { gap: 1.8rem 2rem; } .year .days i { font-size: .75rem; }
+  .yearbar { justify-content: flex-start; gap: 1rem; } .term { max-width: 40rem; }
+  .wrapup { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 3rem; }
+  dialog.viewer { width: min(92vw, 60rem); }
+  .photo { height: 66dvh; }
+}

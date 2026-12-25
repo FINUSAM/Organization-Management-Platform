@@ -328,6 +328,88 @@ try {
     assert.deepEqual(mixed.conflicts, [{ field: 'title', yours: 'Keynote', theirs: 'Main talk' }]);
     assert.equal((await admin('DELETE', `/programs/${g}`)).status, 200);
   });
+  await check('ending a program: off the callers\' lists, entries made in time still count, can be reopened', async () => {
+    const g = (await admin('POST', '/programs', { name: 'Ending', date: '2026-12-24' })).data.id;
+    await admin('PUT', `/people/${C}/access`, { can_login: true, password: 'caller-pass-4' });
+    assert.equal((await caller('POST', '/login', { phone: callerPhone, password: 'caller-pass-4' })).status, 200);
+    await admin('PUT', `/programs/${g}/entries`, { person_ids: [57], caller_id: C });
+    const mine = async () => (await caller('GET', '/my-calls')).data.rows.some((r) => r.program_id === g);
+    assert.equal(await mine(), true);
+    const before = new Date(Date.now() - 60e3).toISOString();
+    const ended = (await admin('PUT', `/programs/${g}/stage`, { stage: 'ended' })).data;
+    assert.ok(ended.ended_at); assert.equal(await mine(), false);
+    await new Promise((r) => setTimeout(r, 1100));
+    assert.equal((await admin('PUT', `/programs/${g}/stage`, { stage: 'ended' })).data.ended_at, ended.ended_at);
+    assert.equal((await caller('POST', `/programs/${g}/log`, { person_ids: [57], kind: 'message' })).status, 403);
+    assert.equal((await caller('POST', `/programs/${g}/log`, { person_ids: [57], kind: 'coming', at: before })).status, 200);
+    assert.equal((await caller('PUT', `/programs/${g}/stage`, { stage: 'running' })).status, 403);
+    assert.equal((await admin('POST', `/programs/${g}/log`, { person_ids: [57], kind: 'attended' })).status, 200);
+    assert.equal((await admin('GET', `/programs/${g}`)).data.ended_at, ended.ended_at);
+    assert.equal((await admin('PUT', `/programs/${g}/stage`, { stage: 'running' })).data.ended_at, null);
+    assert.equal(await mine(), true);
+    assert.equal((await admin('PUT', `/programs/${g}/stage`, {})).status, 400);
+    assert.equal((await admin('PUT', `/programs/${g}/stage`, { stage: 'x' })).status, 400);
+    assert.equal((await admin('PUT', '/programs/9999/stage', { stage: 'ended' })).status, 404);
+    await admin('DELETE', `/programs/${g}`);
+  });
+  await check('planning ahead: a plan stays with the admins until it starts; the term has two dates or none', async () => {
+    const plan = (await admin('POST', '/programs', { name: 'Camp', date: '2027-05', planned: true })).data;
+    assert.deepEqual([plan.date, plan.planned, plan.ended_at], ['2027-05', 1, null]);
+    for (const date of ['2027-13', '2027', '2027-5', 'soon']) assert.equal((await admin('POST', '/programs', { name: 'x', date })).status, 400, date);
+    await admin('PUT', `/programs/${plan.id}/entries`, { person_ids: [57], caller_id: C });
+    const seen = async () => (await caller('GET', '/my-calls')).data.rows.some((r) => r.program_id === plan.id);
+    const past = async () => (await admin('GET', '/people/57/history')).data.some((r) => r.id === plan.id);
+    assert.deepEqual([await seen(), await past()], [false, false]);
+    assert.equal((await caller('POST', `/programs/${plan.id}/log`, { person_ids: [57], kind: 'message' })).status, 403);
+    assert.equal((await admin('PUT', `/programs/${plan.id}`, { name: 'Camp', date: '2027-05-14' })).data.planned, 1);
+    const on = (await admin('PUT', `/programs/${plan.id}/stage`, { stage: 'running' })).data;
+    assert.deepEqual([on.planned, on.ended_at, await seen(), await past()], [0, null, true, true]);
+    assert.ok((await admin('PUT', `/programs/${plan.id}/stage`, { stage: 'ended' })).data.ended_at);
+    assert.deepEqual((({ planned, ended_at }) => [planned, ended_at])((await admin('PUT', `/programs/${plan.id}/stage`, { stage: 'planned' })).data), [1, null]);
+    await admin('DELETE', `/programs/${plan.id}`);
+
+    assert.deepEqual((await admin('GET', '/term')).data, { start: null, end: null });
+    const term = { start: '2026-01-01', end: '2027-12-31' };
+    assert.deepEqual((await admin('PUT', '/term', term)).data, term); assert.deepEqual((await admin('GET', '/term')).data, term);
+    for (const bad of [{ start: '2026-01-01' }, { start: '2027-01-01', end: '2026-01-01' }, { start: 'x', end: 'y' }]) assert.equal((await admin('PUT', '/term', bad)).status, 400);
+    for (const m of ['GET', 'PUT']) assert.equal((await caller(m, '/term', m === 'PUT' ? term : undefined)).status, 403);
+    assert.deepEqual((await admin('PUT', '/term', { start: '', end: '' })).data, { start: null, end: null });
+  });
+  await check('report and photos: saved once, never overwritten unseen, admins only, removed with the program', async () => {
+    const g = (await admin('POST', '/programs', { name: 'Reported', date: '' })).data.id, at = `/programs/${g}`;
+    assert.deepEqual((({ report, photos, attended }) => ({ report, photos, attended }))((await admin('GET', at + '/report')).data), { report: null, photos: [], attended: 0 });
+    assert.equal((await admin('PUT', at + '/report', { text: '  ', version: 0 })).status, 400);
+    assert.equal((await admin('PUT', at + '/report', { text: 'It went well.\nThanks.', version: 0 })).data.report.version, 1);
+    assert.equal((await admin('PUT', at + '/report', { text: 'It went well.\nThanks.', version: 0 })).status, 200);
+    assert.equal((await admin('PUT', at + '/report', { text: 'Mine instead', version: 0 })).status, 409);
+    assert.equal((await admin('PUT', at + '/report', { text: 'Second', version: 1 })).data.report.version, 2);
+    assert.equal((await admin('GET', at + '/report')).data.report.text, 'Second');
+
+    const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4, 5, 0xff, 0xd9]), small = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 9, 0xff, 0xd9]);
+    const photo = { key: crypto.randomUUID(), full: jpeg.toString('base64'), thumb: small.toString('base64') };
+    const [added] = (await admin('POST', at + '/photos', photo)).data.photos;
+    assert.equal((await admin('POST', at + '/photos', photo)).data.photos.length, 1);
+    for (const bad of [{ ...photo, key: 'x' }, { ...photo, key: crypto.randomUUID(), full: Buffer.from('<svg>').toString('base64') }, { ...photo, key: crypto.randomUUID(), full: '/9j/ not base64 !' }, { ...photo, key: crypto.randomUUID(), full: '/9j/' + 'A'.repeat(1300000) }])
+      assert.equal((await admin('POST', at + '/photos', bad)).status, 400);
+    const login = await fetch(BASE + '/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ phone: ADMIN_PHONE, password: PW }) });
+    const Cookie = login.headers.get('set-cookie').split(';')[0], get = (size, headers) => fetch(`${BASE}/api/photos/${added.id}/${size}`, { headers });
+    for (const [size, bytes] of [['full', jpeg], ['thumb', small]]) {
+      const r = await get(size, { Cookie });
+      assert.equal(r.headers.get('content-type'), 'image/jpeg'); assert.equal(r.headers.get('x-content-type-options'), 'nosniff'); assert.equal(r.headers.get('vary'), 'Cookie');
+      assert.deepEqual(Buffer.from(await r.arrayBuffer()), bytes);
+    }
+    assert.equal((await get('full', {})).status, 401);
+    for (const p of [at + '/report', `/photos/${added.id}/full`]) assert.equal((await caller('GET', p)).status, 403, p);
+    assert.equal((await caller('DELETE', `/photos/${added.id}`)).status, 403);
+    const listed = (await admin('GET', '/programs')).data.find((x) => x.id === g);
+    assert.deepEqual([listed.reported, listed.photos, listed.ended_at], [1, 1, null]);
+    await admin('POST', at + '/photos', { ...photo, key: crypto.randomUUID() });
+    assert.equal((await admin('DELETE', `/photos/${added.id}`)).status, 200);
+    const [left] = (await admin('GET', at + '/report')).data.photos;
+    assert.equal((await admin('GET', `/photos/${added.id}/full`)).status, 404);
+    await admin('DELETE', at);
+    assert.equal((await admin('GET', `/photos/${left.id}/full`)).status, 404);
+  });
   await check('password guessing is stopped', async () => {
     let last; for (let i = 0; i < 9; i++) last = await anon('POST', '/login', { phone: '+919000000000', password: 'guess' + i });
     assert.equal(last.status, 429);

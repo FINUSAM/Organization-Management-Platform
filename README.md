@@ -8,12 +8,14 @@ It is built for phones first, with a larger layout on desktop, and runs on Cloud
 
 - **People** — one register of members with unit, type, tier, phone and notes. Search, filter, sort and export it.
 - **Logins** — members sign in with their phone number and a password. There are two roles: admin and caller.
-- **Programs** — create a program and every member is added to it automatically.
+- **Programs** — create a program and every member is added to it automatically. A program goes from planned, to running, to ended.
+- **Calendar** — a year view of past, current and planned programs. Plan one ahead on a day, or just in a month. Set the start and end of the current term to see how far along it is.
 - **Follow-up** — record what happened with one tap: messaged, called but no answer, will tell later, coming, reconfirmed, not coming, attended. The app works out each person's status from this history.
 - **Call-backs** — when someone says "I'll tell you later", set a time. They show up under "Due now" when it arrives.
 - **My calls** — each caller sees only the people assigned to them, with Call and WhatsApp buttons.
 - **Responsibilities** — put people in charge of things in a program, such as convenor, food, delegation or media. Admins can add more to the list at any time, and set aside the ones a program does not need.
 - **Agenda** — list what happens in a program, in order, with the time and who does it.
+- **Report and photos** — end a program when it is over, then submit its report and add photos.
 - **Works offline** — keep working without a connection; changes are sent when it is back. See [Working offline](#working-offline).
 - **Overview** — live counts of members by unit, type, tier and status.
 - **Export** — download lists as a spreadsheet (.xlsx), or copy them as plain text to share in a chat.
@@ -24,7 +26,7 @@ The app keeps working without an internet connection.
 
 - **Reading:** pages you have opened are saved on your device and shown again when there is no connection.
 - **Changing:** follow-up entries, caller assignments, responsibilities, the agenda and a person's details can be changed offline. They wait on the device and are sent, in order, when the connection is back.
-- **Needs a connection:** logging in, logins and passwords, adding or deleting people, and creating or deleting programs.
+- **Needs a connection:** logging in, logins and passwords, adding or deleting people, creating, starting, ending or deleting programs, the term, submitting a report and adding photos. A report you are writing is kept on the device until it is submitted.
 
 When two people change the same thing, these rules decide the result:
 
