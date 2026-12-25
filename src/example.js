@@ -26,6 +26,10 @@ export function exampleArea(area, last, now) {
     };
   });
   add('people', people);
+  // Two groups that share someone, each with a program of its own below.
+  const groups = { 'AP AS AJS': [0, 1, 2], Samithi: [0, 3, 4, 5, 6, 7, 8, 9] }, group = (name) => `(SELECT id FROM people_groups WHERE area_id = ${Number(area)} AND name = '${name}')`;
+  add('people_groups', Object.keys(groups).map((name) => ({ area_id: area, name })));
+  for (const [name, who] of Object.entries(groups)) out.push([`INSERT INTO people_group_members (group_id, person_id) SELECT ${group(name)}, value FROM json_each(?)`, [JSON.stringify(who.map((i) => people[i].id))]]);
 
   // Programs are found again by name, as their ids are only known once they are in.
   add('programs', [
@@ -38,6 +42,8 @@ export function exampleArea(area, last, now) {
     { name: 'Leaders planning meet', date: day(-2), planned: 1 },
     { name: 'Book fair', date: day(75).slice(0, 7), planned: 1 },
   ].map((g) => ({ area_id: area, planned: 0, ...g })), ['name', 'area_id', 'unit', 'date', 'alt_date', 'plan_note', 'planned', 'ended_at']);
+  add('programs', [{ name: 'Samithi meeting', date: day(4), area_id: area, planned: 0 }, { name: 'AP AS AJS meeting', date: day(1), area_id: area, planned: 0 }]);
+  for (const name of Object.keys(groups)) out.push([`UPDATE programs SET group_id = ${group(name)} WHERE area_id = ? AND name = ?`, [area, `${name} meeting`]]);
   const program = (name) => `(SELECT id FROM programs WHERE area_id = ${Number(area)} AND name = '${name}')`;
   const insert = (table, id, rows, keys = Object.keys(rows[0])) => out.push([`INSERT INTO ${table} (program_id, ${keys.join(', ')}) SELECT ${id}, ${cells(keys)} FROM json_each(?)`, [JSON.stringify(rows)]]);
   // What happened with some people: [person, caller, kind, days from now, minutes before that, more]. Each has one line, so it gives their status.

@@ -91,9 +91,11 @@ export const mayPlace = (user, areaId, unit) => (areaId === null ? user.creates.
 
 // Whether they see everyone in it, not only the ones among their own people.
 export const seesAll = (user, g) => g.area_id !== null && (user.unit_id === null || (g.unit !== null && g.unit === user.unit));
-// SQL that is true for the people of a program whom they may see: its area's or unit's people, and anyone
-// who was in it and has moved to another place since.
-export const inProgram = (user, g, p = 'people') => `((${inScope(user, p)}${g.unit === null ? '' : ` AND ${p}.unit = (SELECT unit FROM programs WHERE id = ${Number(g.id)})`})${
+// SQL that is true for someone in a group.
+export const inGroup = (id, p = 'people') => `${p}.id IN (SELECT person_id FROM people_group_members WHERE group_id = ${id})`;
+// SQL that is true for the people of a program whom they may see: its area's, unit's or group's people, and anyone
+// who was in it and has moved to another place or left the group since.
+export const inProgram = (user, g, p = 'people') => `((${inScope(user, p)}${g.unit === null ? '' : ` AND ${p}.unit = (SELECT unit FROM programs WHERE id = ${Number(g.id)})`}${g.group_id ? ` AND ${inGroup(Number(g.group_id), p)}` : ''})${
   seesAll(user, g) ? ` OR ${p}.id IN (SELECT person_id FROM entries WHERE program_id = ${Number(g.id)} AND status <> 'new')` : ''})`;
 
 const someProgram = (user) => !!user.role || user.programs_access !== 'none' || user.program_ids.length > 0;
@@ -101,7 +103,7 @@ export const editsSome = (user) => !!user.role || user.programs_access === 'writ
 
 const createsSome = (user) => user.creates.area || user.unit !== null;
 
-export const findPlace = (db, id) => db.prepare('SELECT id, area_id, unit FROM programs WHERE id = ?').bind(id).first();
+export const findPlace = (db, id) => db.prepare('SELECT id, area_id, unit, group_id FROM programs WHERE id = ?').bind(id).first();
 const GONE = 'That program no longer exists.';
 // Stops unless they may do this with the program; gives it back with their level.
 export async function needProgram(db, user, need, id) {
