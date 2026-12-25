@@ -120,7 +120,7 @@ export const ACCESS = {
   user: () => true,
   top: ({ user }) => user.role === 'top' || fail(403, 'Only top admins can do this.'),
   logins: ({ user }) => user.gives.length > 0 || fail(403, 'You do not have access to logins.'),
-  // The area's units.
+  // The area's units and its terms.
   area: ({ user }) => ['top', 'area_admin'].includes(user.role) || fail(403, 'Only area admins can do this.'),
   names: ({ user }) => mayPeople(user, 'read') || someProgram(user) || refuse('read'),
   'people.read': ({ user }) => mayPeople(user, 'read') || refuse('read'),
@@ -128,7 +128,7 @@ export const ACCESS = {
   programs: ({ user }) => someProgram(user) || refuse('read'),
   // Creating programs, which a unit's admin and manager may do in their unit.
   'programs.create': ({ user }) => createsSome(user) || refuse(),
-  // The area's term and its list of responsibilities.
+  // The area's list of responsibilities.
   'area.programs': ({ user }) => user.creates.area || refuse(),
   posters: ({ user }) => !!user.posters || editsSome(user) || refuse('read'),
   // For things inside a program, named by their own id: the handler then checks which program it is.

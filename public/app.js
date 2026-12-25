@@ -84,13 +84,14 @@ const LEVELS = ['none', 'read', 'write'];
 const atLeast = (have, need) => LEVELS.indexOf(have) >= LEVELS.indexOf(need);
 const can = {
   people: (need = 'read') => atLeast(me.people_access, need),
-  // Making programs, and what an area sets for all of its own: the term and the list of responsibilities.
+  // Making programs, and what an area sets for all of its own, such as the list of responsibilities.
   create: () => me.creates.area || !!me.unit,
   area: () => me.creates.area,
   somePrograms: () => !!me.role || me.programs_access !== 'none' || me.program_ids.length > 0,
   posters: () => !!me.posters || me.programs_access === 'write' || me.program_ids.length > 0,
   phones: () => can.people() || me.programs_access === 'write' || me.program_ids.length > 0,
   logins: () => me.gives.length > 0,
+  // The area's units and its terms.
   units: () => ['top', 'area_admin'].includes(me.role),
 };
 const edits = (g) => g.level === 'write';
@@ -682,7 +683,7 @@ function wireTools(f, defs, changed) {
   return relabel;
 }
 
-const screens = { programs: programsScreen, schedule: scheduleScreen, calendar: calendarScreen, program: programScreen, team: teamScreen, agenda: agendaScreen, report: reportScreen, calls: callsScreen, people: peopleScreen, logins: loginsScreen, overview: overviewScreen,
+const screens = { programs: programsScreen, schedule: scheduleScreen, calendar: calendarScreen, term: termScreen, program: programScreen, team: teamScreen, agenda: agendaScreen, report: reportScreen, calls: callsScreen, people: peopleScreen, logins: loginsScreen, overview: overviewScreen,
   // Making posters needs a good deal of code, so it is only loaded by whoever opens it.
   posters: async (...a) => (await import('./posters.js')).list(kit, ...a), poster: async (...a) => (await import('./posters.js')).editor(kit, ...a) };
 const kit = { $, $$, esc, icon, api, frame: (...a) => frame(...a), dialog, dialogHead, confirmDialog, toast, onSubmit, visitHash: (to) => visitHash(to), remember, recall, dates, stageOf, STAGE_ORDER, keep: offline.save, placeLabel, programHead: (...a) => programHead(...a) };
@@ -735,7 +736,7 @@ async function go() {
 
 // Back undoes "going into" something. It never retraces every tab that was looked at: moving between the
 // main screens, or between a program's pages, replaces the current step, and only opening a program adds one.
-const depth = (hash) => (/^#\/poster\//.test(hash) ? 2 : /^#\/(program|team|agenda|report|posters)\/./.test(hash) ? 1 : 0);
+const depth = (hash) => (/^#\/poster\//.test(hash) ? 3 : /^#\/(program|team|agenda|report|posters)\/./.test(hash) ? 2 : /^#\/term\//.test(hash) ? 1 : 0);
 let landing = null;
 function visitHash(to) {
   const from = location.hash;
@@ -804,7 +805,7 @@ async function keepForOffline() {
     if (can.people() || can.somePrograms()) await api('GET', '/people');
     if (!can.somePrograms()) return;
     const programs = await api('GET', '/programs');
-    await api('GET', '/term');
+    await api('GET', '/terms');
     for (const g of [...programs].sort((a, b) => STAGE_ORDER[stageOf(a)] - STAGE_ORDER[stageOf(b)]).slice(0, 8)) await Promise.all(['', '/agenda', ...(inside(g) ? ['/team', '/report'] : [])].map((page) => api('GET', `/programs/${g.id}${page}`)));
   } catch { /* whatever loaded is kept */ }
 }
@@ -838,9 +839,9 @@ const programLine = (g) => {
 };
 
 async function programsScreen(_, current) {
-  const [all] = await Promise.all([api('GET', '/programs'), loadPeople()]);
+  const [all, { terms }] = await Promise.all([api('GET', '/programs'), api('GET', '/terms'), loadPeople()]);
   if (!current()) return;
-  const places = placePicker(all, () => go()), programs = all.filter(places.has);
+  const places = placePicker(all, () => go()), programs = all.filter(places.has), term = openTerm(terms);
   const items = programs.filter((g) => stageOf(g) === 'running').map((g) => {
     const counts = Object.fromEntries(STATUS_ORDER.map((s) => [s, g.counts[s] || 0]));
     return `<a class="program" href="#/program/${g.id}"><div><h2>${esc(g.name)}</h2><p class="muted">${[esc(placeLabel(g)), showDate(g.date)].filter(Boolean).join(' · ')}</p></div>${bar(counts)}
@@ -849,15 +850,18 @@ async function programsScreen(_, current) {
       <p class="small muted">${g.assigned} of ${g.total} assigned to a caller</p></a>`;
   }).join('');
   // A program that is over needs less room: how it went, and what is still missing from its record.
-  const over = programs.filter((g) => g.ended_at).map((g) => programLine(g)).join('');
+  const lines = (list) => list.map((g) => programLine(g)).join(''), isOld = (g) => term && !isOpen(g) && !countsIn(term, g), before = programs.filter(isOld);
+  const over = lines(programs.filter((g) => g.ended_at && !isOld(g)));
   const ahead = programs.filter((g) => stageOf(g) === 'planned').sort(byDate).map((g) => programLine(g)).join('');
-  const dropped = programs.filter((g) => stageOf(g) === 'dropped').sort(byDate).map((g) => programLine(g)).join('');
-  frame('programs', `<div class="head"><h1>Programs</h1>${can.create() ? '<button class="btn primary" id="new">New program</button>' : ''}</div>${programsSwitch('programs')}${places.html}
+  const dropped = programs.filter((g) => stageOf(g) === 'dropped' && !isOld(g)).sort(byDate).map((g) => programLine(g)).join('');
+  frame('programs', `<div class="head"><h1>Programs</h1>${can.create() ? '<button class="btn primary" id="new">New program</button>' : ''}</div>${programsSwitch('programs')}${term?.ended_on ? termCard(terms, all) : ''}${places.html}
     ${items ? `<div class="programs">${items}</div>` : `<p class="empty">${over || ahead ? 'No program is running now.' : 'No programs yet.'}${can.create() ? ' Create one and everyone it is for is ready to be called.' : ''}</p>`}
     ${ahead ? `<section class="group"><h2>Planned</h2><div>${ahead}</div></section>` : ''}
     ${over ? `<section class="group"><h2>Ended</h2><div>${over}</div></section>` : ''}
-    ${dropped ? `<section class="group"><h2>Not done</h2><div>${dropped}</div></section>` : ''}`);
+    ${dropped ? `<section class="group"><h2>Not done</h2><div>${dropped}</div></section>` : ''}
+    ${before.length ? `<div class="group" id="before"><button class="link muted">Show ${before.length} from before this term</button></div>` : ''}`);
   drawBars(app); places.wire();
+  if (before.length) $('#before button').onclick = () => { $('#before').innerHTML = `<section><h2>Before this term</h2><div>${lines(before)}</div></section>`; };
   if ($('#new')) $('#new').onclick = async () => { const p = await programForm(); if (p) visitHash(`#/program/${p.id}`); };
 }
 
@@ -926,18 +930,19 @@ async function planSheet(g) {
 }
 
 async function scheduleScreen(_, current) {
-  const [programs, term] = await Promise.all([api('GET', '/programs'), api('GET', '/term')]);
+  const [programs, { terms }] = await Promise.all([api('GET', '/programs'), api('GET', '/terms')]);
   if (!current()) return;
+  const term = openTerm(terms);
   const plans = can.create(), today = isoDay(new Date()), places = placePicker(programs, () => draw());
   let { show = 'all', every = false } = recall('schedule') || {};
-  frame('programs', `<div class="head"><h1>Programs</h1>${plans ? '<button class="btn primary" id="new">Plan program</button>' : ''}</div>${programsSwitch('schedule')}${places.html}
+  frame('programs', `<div class="head"><h1>Programs</h1>${plans ? '<button class="btn primary" id="new">Plan program</button>' : ''}</div>${programsSwitch('schedule')}${termCard(terms, programs)}${places.html}
     <div class="chips" id="shown" role="group" aria-label="Show"></div><div id="ask"></div><div id="plan"></div>
-    ${term.start ? '<button class="link" id="span"></button>' : ''}`);
+    ${term ? '<button class="link" id="span"></button>' : ''}`);
+  wireTermCard();
 
-  const inTerm = (g) => !g.date || (g.date >= term.start.slice(0, g.date.length) && g.date <= term.end.slice(0, g.date.length)) || stageOf(g) === 'running';
   const draw = () => {
     remember('schedule', { show, every });
-    const list = programs.filter((g) => places.has(g) && (!term.start || every || inTerm(g))).sort(byDate), ask = list.filter((g) => ['planned', 'running'].includes(stageOf(g)) && isOver(g) && edits(g));
+    const list = programs.filter((g) => places.has(g) && (!term || every || isOpen(g) || countsIn(term, g))).sort(byDate), ask = list.filter((g) => ['planned', 'running'].includes(stageOf(g)) && isOver(g) && edits(g));
     const seen = list.filter((g) => isShown[show](g) && (show !== 'all' || !ask.includes(g)));
     $('#shown').innerHTML = Object.entries(SHOWN).map(([k, label]) => `<button class="chip" data-show="${k}" aria-pressed="${k === show}">${label} <b>${list.filter(isShown[k]).length}</b></button>`).join('');
     // Ones whose day has passed are asked about first, with the answers right there.
@@ -948,7 +953,7 @@ async function scheduleScreen(_, current) {
         <span class="what"><span class="name">${esc(g.name)}</span>${placeLabel(g) ? `<small>${esc(placeLabel(g))}</small>` : ''}${stage === 'dropped' && g.drop_reason ? `<small>${esc(g.drop_reason)}</small>` : g.plan_note ? `<small>${esc(g.plan_note)}</small>` : ''}</span>
         <span class="state ${stage}${isOver(g) && stage !== 'ended' && stage !== 'dropped' ? ' ask' : ''}">${stage === 'ended' ? icon('check') : stage === 'dropped' ? icon('close') : ''}${outcome(g)}${g.moves.length ? '<small>Date changed</small>' : ''}</span></button></li>`;
     }).join('')}</ol>` : `<p class="empty">${show === 'all' ? `Nothing planned yet.${plans ? ' Add what you want to get done, with a date for each.' : ''}` : `Nothing under "${SHOWN[show]}".`}</p>`;
-    if (term.start) $('#span').textContent = every ? 'Show only this term' : `This term only (${showDate(term.start)} to ${showDate(term.end)}). Show everything`;
+    if (term) $('#span').textContent = every ? 'Show only this term' : `Showing ${term.name}, and anything still open. Show everything`;
   };
   const put = (now) => {
     const i = programs.findIndex((g) => g.id === now.id);
@@ -979,49 +984,35 @@ function monthDays(key, cell) {
   const first = new Date(key + '-01T00:00:00'), n = new Date(first.getFullYear(), first.getMonth() + 1, 0).getDate();
   return '<i></i>'.repeat(first.getDay()) + Array.from({ length: n }, (_, i) => cell(`${key}-${String(i + 1).padStart(2, '0')}`, i + 1)).join('');
 }
-const dayClass = (day, on, term) => [on.length && `on ${['running', 'planned', 'ended', 'dropped'].find((s) => on.some((g) => stageOf(g) === s))}`, day === isoDay(new Date()) && 'today', term.start && (day < term.start || day > term.end) && 'out'].filter(Boolean).join(' ');
-
-function termDialog(term) {
-  return dialog(`${dialogHead('Current term', 'The calendar shows how far along it is and which days are outside it.')}<form class="grid2">
-    <label class="field">Starts<input name="start" type="date" value="${esc(term.start)}" required></label><label class="field">Ends<input name="end" type="date" value="${esc(term.end)}" required></label>
-    <p class="error wide" role="alert"></p><div class="actions wide">${term.start ? '<button class="btn danger" type="button" data-clear>Remove</button>' : ''}<button class="btn primary">Save</button></div></form>`, (d, close) => {
-    onSubmit($('form', d), async (f) => close(await api('PUT', '/term', f)));
-    if (term.start) $('[data-clear]', d).onclick = async () => { try { close(await api('PUT', '/term', {})); } catch (e) { toast(e.message); } };
-  });
-}
+// Days that belong to no term are greyed out. A term that runs late has no last day yet.
+const outside = (day, terms) => terms.length && !terms.some((t) => day >= t.start && day <= (t.ended_on || (t.expected_end >= isoDay(new Date()) && t.expected_end) || '9999'));
+const dayClass = (day, on, terms) => [on.length && `on ${['running', 'planned', 'ended', 'dropped'].find((s) => on.some((g) => stageOf(g) === s))}`, day === isoDay(new Date()) && 'today', outside(day, terms) && 'out'].filter(Boolean).join(' ');
 
 async function calendarScreen(_, current) {
-  const [every, saved] = await Promise.all([api('GET', '/programs'), api('GET', '/term')]);
+  const [every, { terms }] = await Promise.all([api('GET', '/programs'), api('GET', '/terms')]);
   if (!current()) return;
-  const places = placePicker(every, () => { programs = every.filter(places.has); drawTerm(); draw(); });
+  const places = placePicker(every, () => { programs = every.filter(places.has); draw(); });
   let programs = every.filter(places.has);
-  const plans = can.create(), sets = can.area(), thisYear = new Date().getFullYear(), at = (key) => programs.filter((g) => g.date?.startsWith(key)).sort(byDate);
+  const plans = can.create(), thisYear = new Date().getFullYear(), at = (key) => programs.filter((g) => g.date?.startsWith(key)).sort(byDate);
   // A plan that can be on either of two days is marked on both.
   const within = (key) => programs.filter((g) => g.date?.startsWith(key) || g.alt_date?.startsWith(key)).sort(byDate), isOn = (day) => (g) => g.date === day || g.alt_date === day;
-  let term = saved, year = recall('calendar')?.year || thisYear;
+  let year = recall('calendar')?.year || thisYear;
   frame('programs', `<div class="head"><h1>Programs</h1>${plans ? '<button class="btn primary" id="new">Plan program</button>' : ''}</div>${programsSwitch('calendar')}${places.html}
     <div class="yearbar"><button class="btn square" data-by="-1" aria-label="Year before">${icon('back')}</button><h2 id="year" aria-live="polite"></h2><button class="btn square" data-by="1" aria-label="Year after">${icon('next')}</button></div>
-    <button class="term" id="term"${sets ? '' : ` disabled${term.start ? '' : ' hidden'}`}></button>
+    <div id="termline"></div>
     <div class="planner"><div><div class="year" id="months"></div>
       <p class="key small muted"><span><i class="mark planned"></i>Planned</span><span><i class="mark running"></i>Running</span><span><i class="mark ended"></i>Ended</span><span><i class="mark dropped"></i>Not done</span></p></div>
       <div id="schedule"></div></div>`);
 
-  const drawTerm = () => {
-    const today = isoDay(new Date()), days = (a, b) => Math.round((Date.parse(b) - Date.parse(a)) / 864e5);
-    if (!term.start) { $('#term').innerHTML = `<span class="grow"><b>Set the current term</b><small>Its start and end date</small></span>${icon('next')}`; return; }
-    const mine = programs.filter((g) => g.date && g.date >= term.start.slice(0, g.date.length) && g.date <= term.end.slice(0, g.date.length)), n = (s) => mine.filter((g) => stageOf(g) === s).length;
-    const left = days(today, term.end), when = today < term.start ? `Starts in ${days(today, term.start)} days` : left < 0 ? 'This term is over' : left ? `${left} days left` : 'Last day';
-    $('#term').innerHTML = `<span class="grow"><b>Term: ${showDate(term.start)} to ${showDate(term.end)}</b><small>${[when, `${n('ended')} done`, n('running') && `${n('running')} running`, `${n('planned')} planned`, n('dropped') && `${n('dropped')} not done`].filter(Boolean).join(' · ')}</small>
-      <progress max="${days(term.start, term.end)}" value="${Math.min(Math.max(days(term.start, today), 0), days(term.start, term.end))}" aria-label="How far along the term is"></progress></span>${sets ? icon('next') : ''}`;
-  };
   const draw = () => {
     remember('calendar', { year });
+    $('#termline').innerHTML = termCard(terms, every); wireTermCard();
     $('#year').textContent = year;
     const months = Array.from({ length: 12 }, (_, i) => `${year}-${String(i + 1).padStart(2, '0')}`), now = isoDay(new Date()).slice(0, 7);
     $('#months').innerHTML = months.map((key) => {
       const mine = within(key);
       return `<button data-month="${key}" aria-label="${monthName(key)} ${year}, ${mine.length} program${mine.length === 1 ? '' : 's'}"${key === now ? ' class="now"' : ''}><b>${monthName(key, 'short')}${mine.filter((g) => g.date === key).map((g) => `<i class="mark ${stageOf(g)}"></i>`).join('')}</b>
-        <span class="days">${monthDays(key, (day, n) => `<i class="${dayClass(day, mine.filter(isOn(day)), term)}">${n}</i>`)}</span></button>`;
+        <span class="days">${monthDays(key, (day, n) => `<i class="${dayClass(day, mine.filter(isOn(day)), terms)}">${n}</i>`)}</span></button>`;
     }).join('');
     const undated = programs.filter((g) => !g.date && !g.ended_at), full = months.filter((key) => at(key).length);
     $('#schedule').innerHTML = full.map((key) => `<section><h3>${monthName(key)}</h3><div>${at(key).map(programLine).join('')}</div></section>`).join('')
@@ -1033,7 +1024,7 @@ async function calendarScreen(_, current) {
     if (!p || !current()) return;
     every.push({ ...p, counts: {}, photos: 0, reported: 0 }); programs = every.filter(places.has);
     if (p.date) year = Number(p.date.slice(0, 4));
-    drawTerm(); draw();
+    draw();
     toast(`${p.name} ${p.planned ? 'planned' : 'created'}`, 'Open', async () => visitHash(`#/program/${p.id}`));
   };
   // One month, large enough to tap a day: a free day plans something on it, a day with a program opens it.
@@ -1044,7 +1035,7 @@ async function calendarScreen(_, current) {
         $('.sheet', d).innerHTML = `${dialogHead(`${monthName(key)} ${key.slice(0, 4)}`, plans ? 'Tap a day to plan a program on it.' : '')}
           <div class="month"><div class="week muted small">${['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'].map((w) => `<span>${w}</span>`).join('')}</div><div class="days">${monthDays(key, (day, n) => {
             const on = mine.filter(isOn(day));
-            return `<button data-day="${day}" class="${dayClass(day, on, term)}" aria-label="${showDate(day)}${on.length ? ': ' + esc(on.map((g) => g.name).join(', ')) : plans ? ', plan a program' : ''}">${n}</button>`;
+            return `<button data-day="${day}" class="${dayClass(day, on, terms)}" aria-label="${showDate(day)}${on.length ? ': ' + esc(on.map((g) => g.name).join(', ')) : plans ? ', plan a program' : ''}">${n}</button>`;
           })}</div></div>
           ${mine.length ? `<div>${mine.map(programLine).join('')}</div>` : ''}
           <div class="step"><button class="btn square" data-by="-1" aria-label="Month before">${icon('back')}</button>${plans ? `<button class="btn primary" data-day="${key}">Plan in ${monthName(key)}</button>` : '<span class="grow"></span>'}<button class="btn square" data-by="1" aria-label="Month after">${icon('next')}</button></div>`;
@@ -1065,9 +1056,153 @@ async function calendarScreen(_, current) {
   $('.yearbar').onclick = (e) => { const b = e.target.closest('[data-by]'); if (b) { year += Number(b.dataset.by); draw(); } };
   $('#year').onclick = () => { year = thisYear; draw(); };
   $('#months').onclick = (e) => { const b = e.target.closest('[data-month]'); if (b) openMonth(b.dataset.month); };
-  $('#term').onclick = async () => { const t = await termDialog(term); if (t) { term = t; if (current()) { drawTerm(); draw(); } } };
   if (plans) $('#new').onclick = () => plan();
-  drawTerm(); draw();
+  draw();
+}
+
+// ---------- terms ----------
+// A term runs, then it is ended and the handover begins, and the next one starting closes it.
+
+const isOpen = (g) => !g.ended_at && !g.dropped_at;
+const openTerm = (terms) => terms.find((t) => !t.closed);
+// Programs of the area know their term. One for all areas counts in whichever term its date falls.
+const countsIn = (t, g) => (g.place !== 'all' ? g.term_id === t.id : !!g.date && g.date >= t.start.slice(0, g.date.length) && (!t.ended_on || g.date <= t.ended_on.slice(0, g.date.length)));
+const termSpan = (t) => (t.ended_on ? `${showDate(t.start)} to ${showDate(t.ended_on)}` : `Since ${showDate(t.start)}`);
+const daysFrom = (a, b) => Math.round((Date.parse(b) - Date.parse(a)) / 864e5);
+const count = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many}`;
+
+// Where the term stands, on one card that opens it. Without a term, whoever may can start one.
+function termCard(terms, programs) {
+  const t = openTerm(terms);
+  if (!t) return can.units() ? `<button class="term" data-start><span class="grow"><b>Start a term</b><small>Programs and reports are then counted under it</small></span>${icon('next')}</button>` : '';
+  const mine = programs.filter((g) => countsIn(t, g)), n = (s) => mine.filter((g) => stageOf(g) === s).length, open = n('running') + n('planned'), today = isoDay(new Date());
+  if (t.ended_on) return `<a class="term" href="#/term/${t.id}"><span class="grow"><b>${esc(t.name)} has ended. Handover is going on.</b><small>${open ? `${count(open, 'program')} not finished` : 'All its programs are finished'}</small></span>${icon('next')}</a>`;
+  const left = t.expected_end && daysFrom(today, t.expected_end), total = t.expected_end && daysFrom(t.start, t.expected_end);
+  return `<a class="term" href="#/term/${t.id}"><span class="grow"><b>${esc(t.name)}</b><small>${[!t.expected_end ? termSpan(t) : left > 0 ? `${count(left, 'day')} left` : left ? 'Past its expected end' : 'Expected to end today', `${n('ended')} done`, n('running') && `${n('running')} running`, `${n('planned')} planned`, n('dropped') && `${n('dropped')} not done`].filter(Boolean).join(' · ')}</small>
+    ${total ? `<progress max="${total}" value="${Math.min(Math.max(total - left, 0), total)}" aria-label="How far along the term is"></progress>` : ''}</span>${icon('next')}</a>`;
+}
+function wireTermCard() {
+  const b = $('[data-start]', app);
+  if (b) b.onclick = async () => { const r = await startTerm(); if (r) visitHash(`#/term/${openTerm(r.terms).id}`); };
+}
+
+const termFields = (t) => `<label class="field wide">Name<input name="name" value="${esc(t.name)}" maxlength="60" required></label>
+    <label class="field">Starts<input name="start" type="date" value="${esc(t.start)}" max="${isoDay(new Date())}" required></label>`;
+const expectedField = (t) => `<label class="field">Expected end (optional)<input name="expected_end" type="date" value="${esc(t.expected_end)}"></label>`;
+const roleIn = (l) => (l.role.startsWith('unit_') ? `${ROLES[l.role][0]}, ${l.unit}` : ROLES[l.role][0]);
+const byRole = (a, b) => Object.keys(ROLES).indexOf(a.role) - Object.keys(ROLES).indexOf(b.role) || String(a.unit).localeCompare(b.unit) || a.name.localeCompare(b.name);
+
+// Each of these resolves to the terms as they now are, or nothing if they changed their mind.
+// from: what the handover before it leads to, said in full before it happens.
+function startTerm(from) {
+  const today = isoDay(new Date()), used = from?.used || [], names = (list) => list.map((l) => `<li>${esc(l.name)} <span class="muted">${esc(roleIn(l))}</span></li>`).join('');
+  return dialog(`${dialogHead(from ? 'Start the next term' : 'Start a term', from ? '' : 'Leave the end empty if you do not know it yet. You end the term yourself when it is over.')}<form class="grid2">
+    ${termFields({ name: [0, 1, 2, 3].map((n) => `Term ${Number(today.slice(0, 4)) + n}`).find((n) => !used.includes(n)), start: today })}${expectedField({})}
+    ${from ? `<div class="wide changes"><h3>Roles that begin</h3>${from.begin.length ? `<ul>${names(from.begin)}</ul>` : '<p class="muted">Nobody is chosen.</p>'}
+      <h3>Roles that end</h3>${from.end.length ? `<ul>${names(from.end)}</ul><p class="muted small">They can still log in, and follow up the people assigned to them.</p>` : '<p class="muted">None.</p>'}
+      <h3>Programs that move over</h3><p class="muted">${from.open ? count(from.open, 'unfinished program') : 'None.'}</p>${from.end.some((l) => l.person_id === me.id) ? '<p><b>Your own role ends too.</b></p>' : ''}</div>` : '<p class="muted small wide">Programs that are not finished, and those held since it started, are counted in it.</p>'}
+    <p class="error wide" role="alert"></p><div class="actions wide"><button class="btn primary">Start term</button></div></form>`, (d, close) => {
+    onSubmit($('form', d), async (f) => close(await api('POST', '/terms', f)));
+  });
+}
+function endTerm(t, open) {
+  const today = isoDay(new Date());
+  return dialog(`${dialogHead(`End ${t.name}?`)}<form class="grid2"><label class="field wide">Last day<input name="ended_on" type="date" value="${today}" min="${t.start}" max="${today}" required></label>
+    <div class="wide changes"><p>The handover then begins. You go through ${open ? `the ${count(open, 'unfinished program')}` : 'the reports'}, choose the next leaders, and start the next term when everyone is ready.</p><p class="muted">Everyone keeps their role until then. You can open this term again if you ended it too early.</p></div>
+    <p class="error wide" role="alert"></p><div class="actions wide"><button class="btn primary">End term</button></div></form>`, (d, close) => {
+    onSubmit($('form', d), async (f) => close(await api('POST', `/terms/${t.id}/end`, f)));
+  });
+}
+const editTerm = (t, only) => dialog(`${dialogHead('Edit term')}<form class="grid2">${termFields(t)}
+    ${t.ended_on ? `<label class="field">Ended<input name="ended_on" type="date" value="${esc(t.ended_on)}" max="${isoDay(new Date())}" required></label><input name="expected_end" type="hidden" value="${esc(t.expected_end)}">` : expectedField(t)}
+    <p class="error wide" role="alert"></p><div class="actions wide">${only ? '<button class="btn danger" type="button" data-remove>Remove term</button>' : ''}<button class="btn primary">Save</button></div></form>`, (d, close) => {
+  onSubmit($('form', d), async (f) => close(await api('PUT', `/terms/${t.id}`, f)));
+  if (only) $('[data-remove]', d).onclick = async () => {
+    if (!(await confirmDialog(`Remove ${t.name}?`, 'Only the term is removed. Its programs and reports stay.', 'Remove term'))) return;
+    try { close(await api('DELETE', `/terms/${t.id}`)); } catch (e) { toast(e.message); }
+  };
+});
+// Chooses someone's role in the next term. Someone who cannot log in yet also needs a password.
+async function chooseLeader(t, known) {
+  let p = known && { ...known, id: known.person_id, can_login: 1 };
+  if (!p) {
+    await loadPeople();
+    const picked = await pickPerson({ title: 'Who will lead?', list: people.filter((x) => !x.is_admin && x.manageable).sort((a, b) => a.name.localeCompare(b.name)) });
+    if (!picked) return;
+    p = people.find((x) => x.id === picked.id);
+  }
+  const roles = ['area_admin', 'area_manager', 'unit_admin', 'unit_manager'];
+  return dialog(`${dialogHead(p.name, `Their role in the next term. ${p.phone === null ? 'Add their phone number under People first.' : 'It begins when that starts.'}`)}<form class="grid2">
+    <label class="field wide">Role<select name="role">${options(roles.map((r) => [r, roleIn({ role: r, unit: p.unit })]), p.role || 'area_admin')}</select></label><p class="muted small wide" data-about></p>
+    ${p.can_login ? '' : '<label class="field wide">Starting password (at least 8 characters)<input name="password" type="text" minlength="8" autocomplete="off" autocapitalize="off" spellcheck="false" required></label>'}
+    <p class="error wide" role="alert"></p><div class="actions wide"><button class="btn primary">Choose</button></div></form>`, (d, close) => {
+    const about = () => { $('[data-about]', d).textContent = ROLES[$('[name=role]', d).value][1]; };
+    $('[name=role]', d).onchange = about; about();
+    onSubmit($('form', d), async (f) => close(await api('PUT', `/terms/${t.id}/leaders`, { person_id: p.id, role: f.role, password: f.password })));
+  });
+}
+
+// What was done, what was not and who led, for a chat or a printout.
+function termText(t, { done, dropped, open, passed }) {
+  const part = (title, list, line) => list.length && `${title} (${list.length}):\n${list.map((x) => '- ' + line(x)).join('\n')}`;
+  const on = (g) => `${g.name}, ${dates(g)}`;
+  return [`${me.area.name}: ${t.name}\n${termSpan(t)}`, part('Done', done, (g) => `${on(g)}, ${g.counts.attended || 0} attended`), part('Not done', dropped, (g) => on(g) + (g.drop_reason ? ` (${g.drop_reason})` : '')),
+    part('Not finished yet', open, on), part('Passed on to the next term', passed, on), part('Reports still needed', done.filter((g) => !g.reported), (g) => g.name), part('Leaders', [...t.leaders].sort(byRole), (l) => `${l.name}, ${roleIn(l)}`)].filter(Boolean).join('\n\n');
+}
+
+async function termScreen(id, current) {
+  let [programs, all] = await Promise.all([api('GET', '/programs'), api('GET', '/terms')]);
+  if (!current()) return;
+  const runs = can.units();
+  const draw = () => {
+    const t = all.terms.find((x) => x.id === id);
+    if (!t) return frame('programs', `<div><a class="back" href="#/calendar">${icon('back')}Calendar</a><h1>Term</h1></div><p class="empty">This term no longer exists.</p>`);
+    const mine = programs.filter((g) => countsIn(t, g)).sort(byDate), at = (s) => mine.filter((g) => stageOf(g) === s), done = at('ended'), dropped = at('dropped'), open = mine.filter(isOpen);
+    const passed = programs.filter((g) => t.passed.includes(g.id)).sort(byDate), handover = t.ended_on && !t.closed, next = all.next || [], leaders = [...t.leaders].sort(byRole), others = all.terms.filter((x) => x.id !== id);
+    const group = (title, list) => (list.length ? `<section class="group"><h2>${title}</h2><div>${list.map(programLine).join('')}</div></section>` : '');
+    const stat = (label, v) => `<div class="stat"><b>${v}</b><span>${label}</span></div>`;
+    const person = (l, side = '') => `<div class="history"><span><span class="name">${esc(l.name)}</span><br><span class="muted small">${esc(roleIn(l))}</span></span>${side && `<span class="side">${side}</span>`}</div>`;
+    const left = open.filter((g) => g.place !== 'all'), missing = done.filter((g) => !g.reported && edits(g)), stays = leaders.filter((l) => l.role !== 'top' && !next.some((n) => n.person_id === l.person_id));
+    const waiting = programs.filter((g) => isOpen(g) && g.place !== 'all' && !g.term_id);
+    const steps = !handover || !runs ? '' : `<section class="ask handover"><h2>1. Finish what is left</h2><p>${left.length ? 'Say what happened with each. Any you leave go to the next term.' : 'Every program is finished.'}</p>${left.map((g) => `<div data-id="${g.id}"><p><b>${esc(g.name)}</b><small>${[esc(placeLabel(g)), dates(g)].filter(Boolean).join(' · ')}</small></p><div class="outcomes">${OUTCOMES}</div></div>`).join('')}</section>
+      <section class="group"><h2>2. Submit the reports</h2>${missing.length ? `<div>${missing.map(programLine).join('')}</div>` : '<p class="muted">No report is missing.</p>'}</section>
+      <section class="group duties"><div class="title"><h2>3. Choose the next leaders</h2></div><p class="muted">Nothing changes for them until the next term starts.</p>
+        <div>${[...next].sort(byRole).map((l) => person(l, `<button class="link" data-drop="${l.person_id}">Remove</button>`)).join('')}</div><p><button class="btn" data-pick>Choose a leader</button></p>
+        ${stays.length ? `<h3>Leading now</h3><p class="muted small">Their role ends when the next term starts, unless they continue.</p><div>${stays.map((l) => person(l, `<button class="link" data-stay="${l.person_id}">Continues</button>`)).join('')}</div>` : ''}</section>
+      <section class="group"><h2>4. Start the next term</h2><p class="muted">The new leaders' roles begin, the old ones end, and unfinished programs move over. This term is kept as it is.</p>
+        <p class="pair"><button class="btn primary" data-next>Start the next term</button><button class="btn" data-text>Handover summary</button></p><p><button class="link muted" data-reopen>Ended too early? Open this term again</button></p></section>`;
+    frame('programs', `<div><a class="back" href="#/calendar">${icon('back')}Calendar</a><div class="head"><div><h1>${esc(t.name)}</h1><p class="muted">${[termSpan(t), !t.ended_on && t.expected_end && `expected to end ${showDate(t.expected_end)}`].filter(Boolean).join(' · ')}</p></div>${runs ? '<button class="btn" data-edit>Edit</button>' : ''}</div></div>
+      ${!t.closed ? `<div class="notice"><div><h2>${handover ? 'Handover' : 'Running'}</h2><p class="muted">${handover ? 'This term has ended and the next one has not started. Everyone keeps their role until then.' : runs ? 'End it when it is over. The handover then begins.' : 'This is the current term.'}</p></div>${!handover && runs ? '<button class="btn" data-end>End term</button>' : ''}</div>` : ''}
+      <div class="stats">${stat('Done', done.length)}${stat('Not done', dropped.length)}${t.closed ? stat('Passed on', passed.length) : stat('Not finished', open.length)}${stat('Attended', done.reduce((n, g) => n + (g.counts.attended || 0), 0))}${stat('Reports', `${done.filter((g) => g.reported).length}/${done.length}`)}${stat('Photos', done.reduce((n, g) => n + g.photos, 0))}</div>
+      ${steps}${steps ? '' : group('Not finished', open)}${group('Planned for the next term', handover ? waiting.sort(byDate) : [])}${group('Done', done)}${group('Not done', dropped)}${t.closed ? group('Passed on to the next term', passed) : ''}
+      ${leaders.length && !steps ? `<section class="group"><h2>Leaders</h2><div>${leaders.map((l) => person(l)).join('')}</div></section>` : ''}
+      ${steps ? '' : '<p><button class="btn" data-text>Summary as text</button></p>'}
+      ${others.length ? `<section class="group"><h2>Other terms</h2><div>${others.map((x) => `<a class="over" href="#/term/${x.id}"><span class="grow"><span class="name">${esc(x.name)}</span><small>${termSpan(x)}</small></span>${icon('next')}</a>`).join('')}</div></section>` : ''}`);
+
+    // An answer with the terms in it; the page is drawn again from it.
+    const use = (r, said) => { if (!r) return; all = r; offline.save('/terms', r); if (current()) draw(); if (said) toast(said); };
+    const on = (what, fn) => $$(`[data-${what}]`, app).forEach((b) => { b.onclick = async () => { b.disabled = true; try { await fn(b.dataset[what]); } catch (e) { toast(e.message); } b.disabled = false; }; });
+    on('edit', async () => {
+      const r = await editTerm(t, all.terms.length === 1);
+      if (r && !r.terms.length) { visitHash('#/calendar'); toast('Term removed'); } else use(r, 'Saved');
+    });
+    on('end', async () => use(await endTerm(t, left.length), 'The handover has begun'));
+    on('text', () => textDialog(termText(t, { done, dropped, open, passed: t.closed ? passed : [] })));
+    on('pick', async () => use(await chooseLeader(t)));
+    on('stay', async (who) => use(await chooseLeader(t, leaders.find((l) => l.person_id === Number(who)))));
+    on('drop', async (who) => use(await api('DELETE', `/terms/${t.id}/leaders/${who}`)));
+    on('reopen', async () => { if (await confirmDialog(`Open ${t.name} again?`, 'It goes on as if it had not ended. The leaders chosen for the next term are cleared.', 'Open again')) use(await api('POST', `/terms/${t.id}/reopen`, {}), 'The term is running again'); });
+    on('next', async () => {
+      const r = await startTerm({ begin: [...next].sort(byRole), end: stays, open: left.length + waiting.length, used: all.terms.map((x) => x.name) });
+      if (r) { visitHash(`#/term/${openTerm(r.terms).id}`); toast('The new term has started'); }
+    });
+    if (steps) $('.handover').onclick = async (e) => {
+      const b = e.target.closest('[data-set]'); if (!b) return;
+      const now = await setOutcome(programs.find((g) => g.id === Number(b.closest('[data-id]').dataset.id)), b.dataset.set);
+      if (now) { programs = programs.map((g) => (g.id === now.id ? { ...g, ...now } : g)); if (current()) draw(); }
+    };
+  };
+  draw();
 }
 
 async function programForm(p, start = {}) {

@@ -69,6 +69,7 @@ export function exampleArea(area, last, now) {
   const sports = program('Sports evening'), triprangode = unitOnly('Triprangode');
   record(sports, triprangode.slice(0, 7).map((p, i) => [p, triprangode[0], i === 2 ? 'not_coming' : 'attended', -9, i]));
 
-  out.push(['INSERT INTO settings (key, value) VALUES (?, ?)', [`term:${area}`, JSON.stringify({ start: day(-120), end: day(610) })]]);
+  out.push(['INSERT INTO terms (area_id, name, start, expected_end) VALUES (?, ?, ?, ?)', [area, `Term ${day(-120).slice(0, 4)}`, day(-120), day(610)]],
+    ['UPDATE programs SET term_id = (SELECT id FROM terms WHERE area_id = ?1) WHERE area_id = ?1', [area]]);
   return out;
 }

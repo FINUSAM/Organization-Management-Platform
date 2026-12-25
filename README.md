@@ -11,7 +11,8 @@ It is built for phones first, with a larger layout on desktop, and runs on Cloud
 - **Logins and access** — members sign in with their phone number and a password. Each login gets a role, such as area admin or unit manager.
 - **Programs** — create a program for the whole area, or for one unit, and everyone it is for is added to it automatically. A program goes from planned, to running, to ended.
 - **Schedule** — list what you plan to do, with a date (or two possible dates) and a note for each. When the day has passed the app asks what happened: done, date changed or not done. The original date and the reason are kept.
-- **Calendar** — a year view of past, current and planned programs. Plan one ahead on a day, or just in a month. Set the start and end of the current term to see how far along it is.
+- **Calendar** — a year view of past, current and planned programs. Plan one ahead on a day, or just in a month.
+- **Terms** — start a term when new leaders take over, and end it when it is over. See [Terms and handover](#terms-and-handover).
 - **Follow-up** — record what happened with one tap: messaged, called but no answer, will tell later, coming, reconfirmed, not coming, attended. The app works out each person's status from this history.
 - **Call-backs** — when someone says "I'll tell you later", set a time. They show up under "Due now" when it arrives.
 - **My calls** — everyone who logs in has a list of the people assigned to them, with Call and WhatsApp buttons.
@@ -30,7 +31,7 @@ The app keeps working without an internet connection.
 
 - **Reading:** pages you have opened are saved on your device and shown again when there is no connection.
 - **Changing:** follow-up entries, caller assignments, responsibilities, the agenda and a person's details can be changed offline. They wait on the device and are sent, in order, when the connection is back.
-- **Needs a connection:** logging in, logins and passwords, adding or deleting people, creating, starting, ending or deleting programs, switching area, changing areas or units, changing the schedule or the term, submitting a report, adding photos, saving posters and adding links. A report you are writing, or a change to a poster you had open, is kept on the device until it can be saved.
+- **Needs a connection:** logging in, logins and passwords, adding or deleting people, creating, starting, ending or deleting programs, switching area, changing areas or units, changing the schedule, terms and the handover, submitting a report, adding photos, saving posters and adding links. A report you are writing, or a change to a poster you had open, is kept on the device until it can be saved.
 
 When two people change the same thing, these rules decide the result:
 
@@ -57,7 +58,7 @@ The app has three levels: the top level holds the **areas**, an area holds its *
 | Caller only | The people assigned to them | No | No |
 
 - **A unit and its area:** a unit sees the area's programs in its schedule and calendar, and follows up its own people for them. It never sees another unit's people or programs.
-- **Areas are kept apart:** people, programs, reports, posters, the term and the list of responsibilities belong to one area.
+- **Areas are kept apart:** people, programs, reports, posters, terms and the list of responsibilities belong to one area.
 - **Switching area:** a top admin sees one area at a time, and switches with the bar at the top of each page.
 - **Test area:** add one under Account > Areas. Deleting it removes everything in it and nothing else.
 
@@ -73,7 +74,7 @@ For someone who fits none of the roles, choose **Custom** and set each part:
 Good to know:
 
 - Everyone who logs in can follow up the people assigned to them, whatever else they can do.
-- Editing a program covers everything inside it: follow-up, callers, attendance, responsibilities, agenda, report and photos. The term and the list of responsibilities belong to the area, so a unit cannot change them.
+- Editing a program covers everything inside it: follow-up, callers, attendance, responsibilities, agenda, report and photos. The list of responsibilities belongs to the area, so a unit cannot change it.
 - Someone who works on a program but has no access to People sees names and units there, and phone numbers only if they can edit a program. Other details stay hidden.
 - Only someone who can give a person their login can change that person's phone number, or delete them.
 - When someone moves to another unit, a role they had in the old one ends.
@@ -95,6 +96,22 @@ The rules live in `src/access.js`. The server checks every request; the screens 
 To add a template, add an entry to `TEMPLATES` in `public/poster-art.js`.
 
 The fonts in `public/fonts/` are free to use and share under the SIL Open Font License. See `public/fonts/LICENSES.txt`.
+
+## Terms and handover
+
+An area's programs, reports and leaders are kept term by term. Top admins and area admins run the terms; everyone who can see programs can look at them. Open the current one from its card in the schedule or the calendar.
+
+1. **Start a term** with a name and a start date. An expected end is optional.
+2. **End the term** when it is over. The handover begins. Everyone keeps their role, so the old leaders can finish their work.
+3. **Hand over.** Go through the programs that are not finished, submit the missing reports, and choose the next leaders. A summary can be shared as text.
+4. **Start the next term.** The new leaders' roles begin and the old ones end. Unfinished programs move over.
+
+Good to know:
+
+- A term ended too early can be opened again until the next one starts.
+- People whose role ends can still log in and follow up the people assigned to them. Top admins, and logins with custom access, stay as they are.
+- Units follow the terms of their area.
+- A finished term stays as it was: what was done, what was not, what was passed on and who led.
 
 ## Tech stack
 

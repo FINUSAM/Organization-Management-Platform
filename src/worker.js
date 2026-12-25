@@ -411,7 +411,7 @@ route('DELETE', '/areas/:id', 'top', async ({ db, ids }) => {
   if (await db.prepare('SELECT 1 AS x FROM people WHERE area_id = ? AND is_admin = 1').bind(id).first()) fail(400, 'A top admin belongs to this area, so it cannot be deleted.');
   await db.batch([
     ...['posters', 'poster_images', 'programs', 'people', 'responsibilities', 'units'].map((t) => db.prepare(`DELETE FROM ${t} WHERE area_id = ?`).bind(id)),
-    db.prepare('DELETE FROM settings WHERE key = ?').bind(`term:${id}`),
+    db.prepare('DELETE FROM terms WHERE area_id = ?').bind(id),
     db.prepare('DELETE FROM areas WHERE id = ?').bind(id),
   ]);
   return json({ areas: await listAreas(db) });
@@ -453,7 +453,10 @@ route('DELETE', '/units/:id', 'area', async ({ db, user, ids }) => {
 
 // ----- programs -----
 
-const PROGRAM = `g.id, g.area_id, g.unit, g.name, g.date, g.alt_date, g.plan_note, g.ended_at, g.planned, g.dropped_at, g.drop_reason,
+// The term a new program counts in. During a handover there is none; it then joins the next one when that starts.
+const RUNNING_TERM = (area) => `(SELECT id FROM terms WHERE area_id = ${area} AND ended_on IS NULL)`;
+
+const PROGRAM = `g.id, g.area_id, g.unit, g.name, g.date, g.alt_date, g.plan_note, g.ended_at, g.planned, g.dropped_at, g.drop_reason, g.term_id,
   (SELECT json_group_array(json_object('id', m.id, 'from_date', m.from_date, 'from_alt', m.from_alt, 'to_date', m.to_date, 'to_alt', m.to_alt, 'reason', m.reason, 'at', m.at,
     'by_name', (SELECT name FROM people WHERE id = m.by_id))) FROM (SELECT * FROM program_moves WHERE program_id = g.id ORDER BY id) m) AS moves`;
 // place is who it is for: a unit, the area, or all areas. level is what the one asking may do with it (see levelOf).
@@ -502,7 +505,7 @@ route('GET', '/programs', 'programs', async ({ db, user }) => {
 
 route('POST', '/programs', 'programs.create', async ({ db, user, body }) => {
   const name = programName(body), place = await readPlace(db, user, body);
-  const { id } = await db.prepare('INSERT INTO programs (name, date, alt_date, plan_note, planned, area_id, unit) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id')
+  const { id } = await db.prepare(`INSERT INTO programs (name, date, alt_date, plan_note, planned, area_id, unit, term_id) VALUES (?, ?, ?, ?, ?, ?6, ?7, ${RUNNING_TERM('?6')}) RETURNING id`)
     .bind(name, ...readDates(body), text(body.plan_note, 500), body.planned ? 1 : 0, ...place).first();
   return json(await findProgram(db, user, id), 201);
 });
@@ -511,7 +514,8 @@ route('POST', '/programs', 'programs.create', async ({ db, user, body }) => {
 route('PUT', '/programs/:id', 'program.write', async ({ db, user, body, ids, program }) => {
   const [name, dates, before, place] = [programName(body), readDates(body), await findProgram(db, user, ids[0]), await readPlace(db, user, body, program)];
   await db.batch([
-    db.prepare('UPDATE programs SET name = ?, date = ?, alt_date = ?, plan_note = ?, area_id = ?, unit = ? WHERE id = ?').bind(name, ...dates, 'plan_note' in body ? text(body.plan_note, 500) : before.plan_note, ...place, ids[0]),
+    db.prepare(`UPDATE programs SET name = ?1, date = ?2, alt_date = ?3, plan_note = ?4, term_id = CASE WHEN area_id IS ?5 THEN term_id ELSE ${RUNNING_TERM('?5')} END, area_id = ?5, unit = ?6 WHERE id = ?7`)
+      .bind(name, ...dates, 'plan_note' in body ? text(body.plan_note, 500) : before.plan_note, ...place, ids[0]),
     ...(body.correction ? [] : moveOf(db, user, before, dates, body.reason)),
   ]);
   return json(await findProgram(db, user, ids[0]));
@@ -552,21 +556,145 @@ route('PUT', '/programs/:id/entries', 'program.record', async ({ db, user, body,
   return json({ ok: true });
 });
 
-// ----- the term -----
+// ----- terms -----
+// A term runs, then it is ended and the handover begins, then the next one starts and that closes it. The old
+// leaders keep their roles until the next one starts, so they can finish their work and hand it over.
 
-route('GET', '/term', 'programs', async ({ db, user }) => {
-  const row = await db.prepare('SELECT value FROM settings WHERE key = ?').bind(`term:${user.area.id}`).first();
-  return json(row ? JSON.parse(row.value) : { start: null, end: null });
+const UNFINISHED = 'ended_at IS NULL AND dropped_at IS NULL';
+const LEADS = '(role IS NOT NULL OR is_admin = 1)';
+function readDay(v, label) {
+  const day = text(v);
+  if (!day || !/^\d{4}-\d{2}-\d{2}$/.test(day) || isNaN(Date.parse(day))) fail(400, `Choose ${label}.`);
+  return day;
+}
+const pastDay = (v, label) => { const day = readDay(v, label); return day > today() ? fail(400, 'That day has not come yet.') : day; };
+function readTerm(body, start) {
+  const expected = text(body.expected_end) && readDay(body.expected_end, 'when it should end');
+  if (expected && expected <= start) fail(400, 'The term has to end after it starts.');
+  return { name: text(body.name, 60) || fail(400, 'Enter a name for the term.'), start, expected };
+}
+// Two terms of an area never share a day, except the one on which one ends and the next begins.
+async function noOverlap(db, user, id, start, end) {
+  const other = await db.prepare("SELECT name FROM terms WHERE area_id = ? AND id <> ? AND start < ? AND COALESCE(ended_on, '9999') > ? LIMIT 1").bind(user.area.id, id, end || '9999', start).first();
+  if (other) fail(400, `These dates overlap with ${other.name}.`);
+}
+const findTerm = async (db, user, id) => await db.prepare('SELECT * FROM terms WHERE id = ? AND area_id = ?').bind(id, user.area.id).first() || fail(404, 'That term no longer exists.');
+const inHandover = async (db, user, id) => { const t = await findTerm(db, user, id); return t.ended_on && !t.closed_at ? t : fail(409, 'This can only be done during the handover.'); };
+
+// Newest first. Who is chosen for the next one is only for those who choose.
+async function listTerms(db, user) {
+  const chooses = ['top', 'area_admin'].includes(user.role);
+  const [terms, past, now, next] = await db.batch([
+    db.prepare(`SELECT id, name, start, expected_end, ended_on, closed_at IS NOT NULL AS closed,
+      (SELECT json_group_array(program_id) FROM term_passed x WHERE x.term_id = t.id) AS passed FROM terms t WHERE area_id = ? ORDER BY start DESC, id DESC`).bind(user.area.id),
+    db.prepare('SELECT l.term_id, l.person_id, p.name, l.role, l.unit FROM term_leaders l JOIN terms t ON t.id = l.term_id JOIN people p ON p.id = l.person_id WHERE t.area_id = ? ORDER BY p.name COLLATE NOCASE').bind(user.area.id),
+    db.prepare(`SELECT id AS person_id, name, CASE WHEN is_admin = 1 THEN 'top' ELSE role END AS role, unit FROM people WHERE area_id = ? AND ${LEADS} ORDER BY name COLLATE NOCASE`).bind(user.area.id),
+    db.prepare(`SELECT p.id AS person_id, p.name, l.role, p.unit FROM next_leaders l JOIN terms t ON t.id = l.term_id JOIN people p ON p.id = l.person_id AND p.area_id = t.area_id
+      WHERE t.area_id = ? AND t.closed_at IS NULL AND p.is_admin = 0 ORDER BY p.name COLLATE NOCASE`).bind(user.area.id),
+  ]);
+  // In a unit they see who leads the area and their own unit.
+  const seen = (l) => user.unit === null || !l.role.startsWith('unit_') || l.unit === user.unit;
+  return {
+    terms: terms.results.map((t) => ({ ...t, passed: JSON.parse(t.passed), leaders: (t.closed ? past.results.filter((l) => l.term_id === t.id).map(({ term_id, ...l }) => l) : now.results).filter(seen) })),
+    ...(chooses && { next: next.results }),
+  };
+}
+
+route('GET', '/terms', 'programs', async ({ db, user }) => json(await listTerms(db, user)));
+
+// Starts a term. After a handover this is also when roles change hands and what was left unfinished moves over.
+route('POST', '/terms', 'area', async ({ db, user, body }) => {
+  const area = user.area.id, { name, start, expected } = readTerm(body, pastDay(body.start, 'the day it starts'));
+  const last = await db.prepare('SELECT * FROM terms WHERE area_id = ? AND closed_at IS NULL').bind(area).first(), changes = [];
+  if (last && !last.ended_on) fail(409, `${last.name} is still running. End it first.`);
+  await noOverlap(db, user, 0, start, null);
+  if (last) {
+    const { results: next } = await db.prepare(`SELECT p.id, p.name, p.phone, l.role, COALESCE(l.password_hash, p.password_hash) IS NOT NULL AS ready,
+        EXISTS (SELECT 1 FROM people o WHERE o.phone = p.phone AND o.can_login = 1 AND o.id <> p.id)
+          OR (SELECT COUNT(*) FROM next_leaders n JOIN people o ON o.id = n.person_id WHERE n.term_id = l.term_id AND o.phone = p.phone) > 1 AS taken
+      FROM next_leaders l JOIN people p ON p.id = l.person_id WHERE l.term_id = ? AND p.area_id = ? AND p.is_admin = 0`).bind(last.id, area).all();
+    if (user.role !== 'top' && !next.some((p) => p.role === 'area_admin')) fail(400, 'Choose at least one area admin for the next term first. Otherwise nobody could run the area.');
+    const stuck = next.find((p) => !p.phone || !p.ready || p.taken);
+    if (stuck) fail(400, `${stuck.name} cannot log in: ${!stuck.phone ? 'there is no phone number' : stuck.taken ? 'someone else logs in with the same phone number' : 'there is no starting password'}. Fix that first, or choose someone else.`);
+    const ids = JSON.stringify(next.map((p) => p.id));
+    changes.push(
+      db.prepare(`INSERT INTO term_leaders (term_id, person_id, role, unit) SELECT ?, id, CASE WHEN is_admin = 1 THEN 'top' ELSE role END, unit FROM people WHERE area_id = ? AND ${LEADS}`).bind(last.id, area),
+      db.prepare('UPDATE people SET role = NULL WHERE area_id = ? AND role IS NOT NULL').bind(area),
+      db.prepare('DELETE FROM program_editors WHERE person_id IN (SELECT value FROM json_each(?))').bind(ids),
+      // A password someone already logs in with stays theirs.
+      db.prepare(`UPDATE people SET (role, password_hash) = (SELECT l.role, CASE WHEN people.can_login = 1 THEN COALESCE(people.password_hash, l.password_hash) ELSE COALESCE(l.password_hash, people.password_hash) END
+          FROM next_leaders l WHERE l.term_id = ?1 AND l.person_id = people.id),
+        can_login = 1, people_access = 'none', programs_access = 'none', posters = 0 WHERE id IN (SELECT value FROM json_each(?2))`).bind(last.id, ids),
+      db.prepare(`INSERT INTO term_passed (term_id, program_id) SELECT term_id, id FROM programs WHERE term_id = ? AND ${UNFINISHED}`).bind(last.id),
+      db.prepare('DELETE FROM next_leaders WHERE term_id = ?').bind(last.id),
+      db.prepare('UPDATE terms SET closed_at = ? WHERE id = ?').bind(stamp(Date.now()), last.id),
+    );
+  }
+  await db.batch([
+    ...changes,
+    db.prepare('INSERT INTO terms (area_id, name, start, expected_end) VALUES (?, ?, ?, ?)').bind(area, name, start, expected),
+    // Whatever is unfinished, and anything held since it started that no term has yet.
+    db.prepare(`UPDATE programs SET term_id = ${RUNNING_TERM('?1')} WHERE area_id = ?1 AND (((term_id IS NULL OR term_id = ?2) AND ${UNFINISHED}) OR (term_id IS NULL AND date >= substr(?3, 1, length(date))))`).bind(area, last?.id ?? 0, start),
+  ]).catch((e) => { if (/UNIQUE/.test(e.message)) fail(409, 'Someone else has just started a term.'); throw e; });
+  return json(await listTerms(db, user), 201);
 });
 
-// Both dates, or neither to clear it.
-route('PUT', '/term', 'area.programs', async ({ db, user, body }) => {
-  const [start, end] = [text(body.start), text(body.end)], key = `term:${user.area.id}`;
-  if (!start && !end) { await db.prepare('DELETE FROM settings WHERE key = ?').bind(key).run(); return json({ start: null, end: null }); }
-  for (const d of [start, end]) if (!d || !/^\d{4}-\d{2}-\d{2}$/.test(d) || isNaN(Date.parse(d))) fail(400, 'Choose both dates.');
-  if (end <= start) fail(400, 'The term has to end after it starts.');
-  await db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value').bind(key, JSON.stringify({ start, end })).run();
-  return json({ start, end });
+route('PUT', '/terms/:id', 'area', async ({ db, user, body, ids }) => {
+  const before = await findTerm(db, user, ids[0]), { name, start, expected } = readTerm(body, pastDay(body.start, 'the day it starts'));
+  const ended = before.ended_on && pastDay(body.ended_on || before.ended_on, 'the day it ended');
+  if (ended && ended < start) fail(400, 'The term has to end after it starts.');
+  await noOverlap(db, user, before.id, start, ended);
+  await db.prepare('UPDATE terms SET name = ?, start = ?, expected_end = ?, ended_on = ? WHERE id = ?').bind(name, start, expected, ended, before.id).run();
+  return json(await listTerms(db, user));
+});
+
+// Takes a term away that was started by mistake. Its programs stay. Later ones took over from another, so they cannot go.
+route('DELETE', '/terms/:id', 'area', async ({ db, user, ids }) => {
+  const term = await findTerm(db, user, ids[0]);
+  if (await db.prepare('SELECT 1 AS x FROM terms WHERE area_id = ? AND id <> ?').bind(user.area.id, term.id).first()) fail(400, 'Only the first term can be removed, while there is no other.');
+  await db.prepare('DELETE FROM terms WHERE id = ?').bind(term.id).run();
+  return json(await listTerms(db, user));
+});
+
+route('POST', '/terms/:id/end', 'area', async ({ db, user, body, ids }) => {
+  const term = await findTerm(db, user, ids[0]), day = pastDay(body.ended_on, 'the day it ended');
+  if (term.ended_on) fail(409, 'This term has already ended.');
+  if (day < term.start) fail(400, 'The term has to end after it starts.');
+  await db.prepare('UPDATE terms SET ended_on = ? WHERE id = ? AND ended_on IS NULL').bind(day, term.id).run();
+  return json(await listTerms(db, user));
+});
+
+// Ended too early: it goes on as if it had not been.
+route('POST', '/terms/:id/reopen', 'area', async ({ db, user, ids }) => {
+  const term = await inHandover(db, user, ids[0]);
+  await db.batch([
+    db.prepare('UPDATE terms SET ended_on = NULL WHERE id = ? AND closed_at IS NULL').bind(term.id),
+    db.prepare('DELETE FROM next_leaders WHERE term_id = ?').bind(term.id),
+    db.prepare(`UPDATE programs SET term_id = ?1 WHERE area_id = ?2 AND term_id IS NULL AND (${UNFINISHED} OR date >= substr(?3, 1, length(date)))`).bind(term.id, user.area.id, term.start),
+  ]);
+  return json(await listTerms(db, user));
+});
+
+// Chooses someone for the next term. Nothing changes for them until it starts.
+route('PUT', '/terms/:id/leaders', 'area', async ({ db, user, body, ids }) => {
+  const term = await inHandover(db, user, ids[0]), person = await findPerson(db, user, Number(body.person_id) || 0);
+  const role = oneOf(body.role, ROLES, 'Role') || fail(400, 'Choose a role.');
+  if (person.is_admin) fail(400, 'Top admins can already do everything, in every term.');
+  if (!mayManage(user, person)) fail(403, 'You cannot change this person\'s access.');
+  if (!person.phone) fail(400, 'Add a phone number first. It is what they log in with.');
+  if (!person.can_login) await loginClash(db, user, person.phone, person.id);
+  const chosen = await db.prepare('SELECT password_hash FROM next_leaders WHERE term_id = ? AND person_id = ?').bind(term.id, person.id).first();
+  if (!person.password_hash && !chosen?.password_hash && !body.password) fail(400, 'Set a starting password.');
+  const hash = body.password && !(person.can_login && person.password_hash) ? await hashPassword(checkPassword(body.password)) : null;
+  await db.prepare('INSERT INTO next_leaders (term_id, person_id, role, password_hash) VALUES (?, ?, ?, ?) ON CONFLICT (term_id, person_id) DO UPDATE SET role = excluded.role, password_hash = COALESCE(excluded.password_hash, password_hash)')
+    .bind(term.id, person.id, role, hash).run();
+  return json(await listTerms(db, user));
+});
+
+route('DELETE', '/terms/:id/leaders/:person', 'area', async ({ db, user, ids }) => {
+  const term = await inHandover(db, user, ids[0]);
+  await db.prepare('DELETE FROM next_leaders WHERE term_id = ? AND person_id = ?').bind(term.id, ids[1]).run();
+  return json(await listTerms(db, user));
 });
 
 // ----- a program's stage, and its report and photos -----
@@ -585,6 +713,11 @@ route('PUT', '/programs/:id/stage', 'program.write', async ({ db, user, body, id
       drop_reason = ?6, date = COALESCE(?7, date), alt_date = CASE WHEN ?7 IS NULL THEN alt_date END WHERE id = ?1`)
       .bind(ids[0], stage === 'planned' || dropped ? 1 : 0, stage === 'ended' ? 1 : 0, stamp(Date.now()), dropped ? 1 : 0, dropped ? text(body.reason, 500) : null, held),
     ...(held ? moveOf(db, user, before, [held, null], body.reason) : []),
+    // Taken up again after its term has closed, it is passed on to the one running now.
+    ...(stage === 'planned' || stage === 'running' ? [
+      db.prepare(`INSERT OR IGNORE INTO term_passed (term_id, program_id) SELECT g.term_id, g.id FROM programs g JOIN terms t ON t.id = g.term_id WHERE g.id = ? AND t.closed_at IS NOT NULL`).bind(ids[0]),
+      db.prepare(`UPDATE programs SET term_id = ${RUNNING_TERM('programs.area_id')} WHERE id = ? AND term_id IN (SELECT id FROM terms WHERE closed_at IS NOT NULL)`).bind(ids[0]),
+    ] : []),
   ]);
   return json(await findProgram(db, user, ids[0]));
 });
