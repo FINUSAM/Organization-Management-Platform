@@ -67,6 +67,7 @@ export const PALETTES = {
   dusk: ['#1d2b64', '#ffffff', '#ffb938', '#f2674a'], blue: ['#ffffff', '#141a33', '#1f56d8', '#e8478b'], ink: ['#f6f3ef', '#17171b', '#c81f3c', '#3b3b44'], film: ['#f1e4cd', '#120d0b', '#a81414', '#3a2a20'],
   emerald: ['#0b3d33', '#ffffff', '#f0c75e', '#1b7a64'], leaf: ['#ffffff', '#132414', '#3f9b2f', '#d9e93c'], blush: ['#fbe9ea', '#33131f', '#a3174f', '#e2607f'], violet: ['#4a1f9e', '#ffffff', '#ffd24a', '#b993ff'],
   night: ['#101423', '#ffffff', '#e8c372', '#4b67a8'], sun: ['#f5c518', '#15130b', '#15130b', '#c62020'], red: ['#a3121f', '#ffffff', '#ffd23f', '#5c0a12'], mono: ['#ffffff', '#111111', '#111111', '#777777'],
+  maroon: ['#9c0f18', '#fbeecb', '#c26a12', '#a9f0d8'], lagoon: ['#06474d', '#f3f7ee', '#f2b544', '#2fa79b'], plum: ['#43123f', '#fdeefb', '#f08bb4', '#8d3fa0'], slate: ['#20262e', '#f4f1ea', '#e5793a', '#66788c'],
 };
 export const SIZES = { post: ['Instagram post', 1080, 1350], story: ['Story', 1080, 1920], square: ['Square', 1080, 1080], a4: ['A4 print', 2480, 3508] };
 
@@ -84,6 +85,10 @@ function grain() {
   g.putImageData(d, 0, 0);
   return grainTile;
 }
+
+// How much grain each kind of background starts with. 2 is the most.
+export const GRAIN = { smoke: 1.4, spot: .6, rays: .4, pools: .4 };
+let layer;
 
 class Sheet {
   constructor(ctx, poster, images, width, height) {
@@ -125,9 +130,17 @@ class Sheet {
     this.noise(.7);
   }
 
-  // The background: the template's own, or the kind that was chosen instead of it.
+  // The background, and on it the background items and the pictures that go behind the words.
   ground(own) {
-    const { kind = 'art', dim = .55 } = this.p.bg || {}, { bg, a, b } = this.c, x = this.x, img = this.images.bg;
+    this.backdrop(own);
+    this.items();
+    this.pics(true);
+    if (this.only) throw this.only;
+  }
+  // The template's own background, or the kind that was chosen instead of it.
+  backdrop(own) {
+    const { kind = 'art', dim = .55, seed = 1, grain: g0 } = this.p.bg || {}, { bg, a, b } = this.c, x = this.x, img = this.images.bg, H = this.H;
+    const pale = light(bg) > .4, deep = pale ? mix(bg, a, .3) : mix(bg, '#000000', .62), grit = g0 ?? GRAIN[kind];
     if (kind === 'photo' && img) {
       this.cover(img, 0, 0, 1000, this.H, this.p.bg.crop);
       this.rect(0, 0, 1000, this.H, fade(bg, dim));
@@ -141,7 +154,60 @@ class Sheet {
     else if (kind === 'dots') {
       this.rect(0, 0, 1000, this.H, bg);
       for (let i = 0; i < 26; i++) for (let j = 0; j * 40 < this.H; j++) this.circle(i * 40 + (j % 2) * 20, j * 40, 3 + 5 * Math.abs(j * 40 / this.H - .5) * 2, fade(a, .16));
-    } else own();
+    } else if (kind === 'smoke') {
+      // Long soft clouds of the background color, darker and lighter, with a grain over them. Each seed gives another mix.
+      const r = rand(seed * 97 + 5), high = pale ? '#ffffff' : mix(bg, '#ff5a4a', light(bg) < .02 ? 0 : .22), haze = pale ? mix(bg, b, .45) : mix(bg, '#ffffff', .42);
+      this.rect(0, 0, 1000, H, bg);
+      const cloud = (cx, cy, w, h, turn, color, al) => this.within((g) => { g.translate(cx, cy); g.rotate(turn); g.scale(w, h); const c = g.createRadialGradient(0, 0, 0, 0, 0, 1); c.addColorStop(0, fade(color, al)); c.addColorStop(.45, fade(color, al * .55)); c.addColorStop(1, fade(color, 0)); g.fillStyle = c; g.fillRect(-1, -1, 2, 2); });
+      const lean = -.35 - r() * .5;
+      for (let i = 0; i < 9; i++) cloud(r() * 1000, H * (i + r()) / 9, 420 + r() * 420, 150 + r() * 170, lean + (r() - .5) * .5, i % 2 ? deep : high, .5 + r() * .4);
+      // The pale haze keeps to one side, so words in the middle stay readable.
+      const side = r() < .5 ? 0 : 1, low = H * (.5 + r() * .3);
+      cloud(side ? 1010 : -10, low, 430, 210, lean, haze, .8); cloud(side ? -20 : 1020, H * (.08 + r() * .25), 330, 170, lean, haze, .4);
+      cloud(500, H * .42, 460, H * .3, 0, bg, .35);
+    } else if (kind === 'spot') {
+      this.rect(0, 0, 1000, H, this.down(mix(bg, deep, .75), deep));
+      this.within((g) => { for (const [w, al] of [[620, .16], [440, .2], [270, .24]]) { g.fillStyle = this.down(fade(pale ? '#ffffff' : mix(bg, '#ffffff', .55), al * (pale ? 3 : 1.5)), fade(pale ? '#ffffff' : bg, 0), 0, H * .95); g.beginPath(); g.moveTo(500 - w * .12, -10); g.lineTo(500 + w * .12, -10); g.lineTo(500 + w, H); g.lineTo(500 - w, H); g.fill(); } });
+      this.glow(500, H * .38, 560, bg, .95); this.glow(500, H * .3, 330, mix(bg, '#ffffff', .4), .35);
+    } else if (kind === 'rays') {
+      const cy = H * .46;
+      this.rect(0, 0, 1000, H, bg);
+      for (let i = 0; i < 24; i++) { const t = i * Math.PI / 12, u = t + Math.PI / 24; this.poly(pale ? fade(a, .16) : fade(mix(bg, '#ffffff', .6), .16), [500, cy], [500 + Math.cos(t) * 2000, cy + Math.sin(t) * 2000], [500 + Math.cos(u) * 2000, cy + Math.sin(u) * 2000]); }
+      this.glow(500, cy, 620, mix(bg, '#ffffff', pale ? .7 : .18), .8);
+    } else if (kind === 'pools') {
+      const r = rand(seed * 31 + 2);
+      this.rect(0, 0, 1000, H, bg);
+      for (let i = 0; i < 6; i++) this.glow(i % 2 ? 1000 - r() * 170 : r() * 170, H * (i + r()) / 6, 280 + r() * 260, [a, b, mix(a, b, .5)][i % 3], .5);
+    } else return own();
+    if (grit) for (let left = grit; left > 0; left -= 1) this.noise(Math.min(1, left));
+  }
+  // Each item is drawn on a sheet of its own first, so its strength fades it as one thing.
+  items() {
+    const main = this.x, { bg, ink } = this.c, floor = this.H * (TEMPLATES[this.p.template].floor || 1);
+    for (const [kind, item] of Object.entries(ITEMS)) {
+      const it = this.p.items?.find((i) => i.kind === kind);
+      if (!it) continue;
+      layer ||= document.createElement('canvas');
+      layer.width = main.canvas.width; layer.height = main.canvas.height;
+      const g = this.x = layer.getContext('2d'), base = item.top ? 0 : floor;
+      g.setTransform(this.k, 0, 0, this.k, 0, 0); g.lineJoin = g.lineCap = 'round';
+      if (!item.whole) { g.translate(500 + it.x * 1000, base + it.y * this.H); g.scale(it.size, it.size); g.translate(-500, -base); }
+      const color = it.color || (item.bright ? legible(bg, this.c.b, this.c.a, ink) : light(bg) > .4 ? mix(bg, mix(ink, this.c.a, .3), .72) : mix(bg, '#000000', .58));
+      item.draw(this, { base, color, soft: (t) => mix(color, bg, t), own: !!it.color, size: it.size });
+      this.x = main;
+      this.within((c) => { c.setTransform(1, 0, 0, 1, 0, 0); c.globalAlpha = it.strength; c.drawImage(layer, 0, 0); });
+    }
+    if (layer) layer.width = layer.height = 1; // gives the memory back
+  }
+  // Pictures and logos placed freely, over the words or behind them.
+  pics(behind) {
+    (this.p.pics || []).forEach((v, i) => {
+      const key = `pic:${i}`, img = this.images[key];
+      if (!img || !!v.behind !== behind) return;
+      const [dx, dy] = this.moved(key), s = 260 * (this.p.look?.[key]?.size || 1) / Math.max(img.width, img.height), w = img.width * s, h = img.height * s, x = 500 - w / 2 + dx, y = this.H * .27 - h / 2 + dy;
+      this.within((g) => { g.globalAlpha = v.strength ?? 1; g.imageSmoothingQuality = 'high'; if (v.shade) { this.shadow('rgba(0,0,0,.85)', 7, 0, 0); g.drawImage(img, x, y, w, h); this.shadow('rgba(0,0,0,.6)', 22, 5, 0); } g.drawImage(img, x, y, w, h); this.flat(); });
+      this.hits.push({ key, x, y, w, h });
+    });
   }
 
   // --- pictures ---
@@ -219,6 +285,7 @@ class Sheet {
   text(key, x, y, w, h, o = {}) {
     let words = o.words ?? this.value(key);
     if (!words) return { x, y, w: 0, h: 0, bottom: y, none: true };
+    if (key === 'title' && this.p.stack) return this.stacked(key, words, x, y, w, h, o);
     if (o.upper) words = words.toUpperCase();
     const look = this.p.look?.[key] || {}, grow = look.size || 1, align = look.align || o.align || 'left', g = this.x;
     const f = this.fit(words, w, h * Math.max(1, grow), (o.size || 40) * grow, o), top = o.va === 'middle' ? y + (h - f.h) / 2 : o.va === 'bottom' ? y + h - f.h : y;
@@ -236,6 +303,40 @@ class Sheet {
     const left = align === 'center' ? tx - f.w / 2 : align === 'right' ? tx - f.w : tx;
     if (!o.quiet) this.hits.push({ key, x: left + (look.x || 0), y: top + (look.y || 0), w: f.w, h: f.h });
     return { x: left, y: top, w: f.w, h: f.h, bottom: top + f.h, size: f.size };
+  }
+  // Words as a solid block: every line is made as wide as the others, so short words stand tall over long ones.
+  stacked(key, words, x, y, w, h, o) {
+    const look = this.p.look?.[key] || {}, grow = look.size || 1, align = look.align || o.align || 'left', g = this.x, all = words.toUpperCase().trim();
+    let lines = all.split('\n').map((l) => l.trim()).filter(Boolean);
+    if (lines.length === 1) {
+      const parts = all.split(/\s+/), room = Math.max(all.length / 3, ...parts.map((v) => v.length));
+      // Small words such as "and" join a longer one instead of standing on a line of their own.
+      lines = parts.reduce((out, v) => { const last = out.at(-1); if (last && (last.length < 4 || v.length < 4 || (parts.length > 3 && last.length + v.length < room))) out[out.length - 1] = `${last} ${v}`; else out.push(v); return out; }, []);
+    }
+    g.save();
+    g.font = this.font(100, true, 'title'); g.textAlign = 'left'; g.textBaseline = 'alphabetic'; g.direction = 'ltr';
+    const m = lines.map((line) => { const v = g.measureText(line); return { line, left: v.actualBoundingBoxLeft, wide: Math.max(1, v.actualBoundingBoxLeft + v.actualBoundingBoxRight), up: v.actualBoundingBoxAscent, tall: Math.max(1, v.actualBoundingBoxAscent + v.actualBoundingBoxDescent) }; });
+    // A very short line is pressed flatter, so it does not take all the room.
+    const flat = m.map((v) => Math.min(1, .8 * v.wide / v.tall)), sum = m.reduce((n, v, i) => n + v.tall * flat[i] / v.wide, 0) + .03 * (m.length - 1);
+    const need = sum * w / h, press = need > 1 ? Math.max(.74, 1 / need) : Math.min(1.45, 1 / need), W = w * Math.min(1, 1 / (need * press)) * grow, H = sum * W * press;
+    const mid = o.va === 'middle' ? y + (h - H) / 2 : o.va === 'bottom' ? y + h - H : y, top = grow > 1 ? Math.max(y - (H - h) / 2, mid) : mid, left = align === 'center' ? x + (w - W) / 2 : align === 'right' ? x + w - W : x;
+    const color = look.color || o.color || this.c.ink2, thin = Math.min(...m.map((v) => W / v.wide));
+    g.translate(look.x || 0, look.y || 0);
+    if (o.turn) { g.translate(left + W / 2, top + H / 2); g.rotate(o.turn * Math.PI / 180); g.translate(-left - W / 2, -top - H / 2); }
+    for (const l of o.layers || [{}]) {
+      let at = top;
+      m.forEach((v, i) => {
+        const sx = W / v.wide, sy = sx * flat[i] * press;
+        g.save(); g.translate(left, at + (l.dy || 0) * thin * 100); g.scale(sx, sy);
+        if (l.stroke) { g.strokeStyle = l.stroke; g.lineWidth = l.wide * 60 * thin / sx; g.strokeText(v.line, v.left, v.up); }
+        if (l.fill !== null) { g.fillStyle = l.fill || look.color || o.tint?.(i, m.length) || color; g.fillText(v.line, v.left, v.up); }
+        g.restore();
+        at += v.tall * sy + .03 * W * press;
+      });
+    }
+    g.restore();
+    if (!o.quiet) this.hits.push({ key, x: left + (look.x || 0), y: top + (look.y || 0), w: W, h: H });
+    return { x: left, y: top, w: W, h: H, bottom: top + H, size: thin * 100 };
   }
   // Words on a solid strip that is as wide as they are. x is its left edge, middle or right edge, by align.
   label(key, x, y, o = {}) {
@@ -423,6 +524,97 @@ class Sheet {
   dots(x, y, cols, rows, step, color) { for (let i = 0; i < cols; i++) for (let j = 0; j < rows; j++) this.circle(x + i * step, y + j * step, step * .16, color); }
 }
 
+// ---------- background items ----------
+// Drawn on the background, behind the words. Each is placed from the bottom edge, or from the top one (top), and has
+// the strength and size it starts with. whole: it covers the poster. aside: it can be moved left and right too.
+// bright: it starts in the poster's second color instead of a shade of the background.
+
+// Someone from behind, as one outline: with short hair, or with a scarf.
+function figure(g, x, y, s, scarf) {
+  g.beginPath(); g.moveTo(x - s * .58, y + s * 3); g.lineTo(x - s * .57, y + s * .82); g.quadraticCurveTo(x - s * .54, y + s * .48, x - s * .24, y + s * .4);
+  if (scarf) { g.bezierCurveTo(x - s * .34, y + s * .2, x - s * .32, y - s * .3, x, y - s * .3); g.bezierCurveTo(x + s * .32, y - s * .3, x + s * .34, y + s * .2, x + s * .24, y + s * .4); }
+  else { g.quadraticCurveTo(x - s * .11, y + s * .36, x - s * .11, y + s * .2); g.ellipse(x, y, s * .2, s * .25, 0, 2.18, 7.24); g.quadraticCurveTo(x + s * .11, y + s * .36, x + s * .24, y + s * .4); }
+  g.quadraticCurveTo(x + s * .54, y + s * .48, x + s * .57, y + s * .82); g.lineTo(x + s * .58, y + s * 3); g.closePath();
+}
+function rows(seed, list, paint) {
+  const r = rand(seed);
+  list.forEach(([up, s], i) => { for (let x = -700 + r() * s; x < 1700; x += s * (.98 + r() * .3)) paint(x, -up + (r() - .5) * s * .4, s * (.92 + r() * .16), r() < .35, i); });
+}
+export const ITEMS = {
+  pattern: { name: 'Pattern', strength: .22, whole: true, bright: true, draw(s, { color, size }) {
+    const g = s.x, step = 170 * size, q = step / 2;
+    g.strokeStyle = color; g.lineWidth = 3 * Math.sqrt(size);
+    for (let x = 0; x <= 1000 + step; x += step) for (let y = 0; y <= s.H + step; y += step) {
+      for (const turn of [0, Math.PI / 4]) { g.beginPath(); for (let i = 0; i < 4; i++) g.lineTo(x + Math.cos(turn + i * Math.PI / 2) * q, y + Math.sin(turn + i * Math.PI / 2) * q); g.closePath(); g.stroke(); }
+      g.beginPath(); for (let i = 0; i < 8; i++) g.lineTo(x + Math.cos((i + .5) * Math.PI / 4) * q * .5, y + Math.sin((i + .5) * Math.PI / 4) * q * .5); g.closePath(); g.stroke();
+      g.beginPath(); g.moveTo(x + q * .72, y + q * .72); g.lineTo(x + step - q * .72, y + step - q * .72); g.moveTo(x + step - q * .72, y + q * .72); g.lineTo(x + q * .72, y + step - q * .72); g.stroke();
+    }
+  } },
+  moon: { name: 'Moon and stars', strength: .85, top: true, aside: true, bright: true, draw(s, { color }) {
+    const r = rand(12), g = s.x;
+    s.circle(845, 150, 78, color);
+    s.within((c) => { c.globalCompositeOperation = 'destination-out'; s.circle(878, 128, 68, '#000000'); });
+    for (let i = 0; i < 26; i++) { const x = r() * 1000, y = 20 + r() * 420, d = 4 + r() * 11; if (Math.hypot(x - 850, y - 145) < 130) continue; g.fillStyle = color; g.beginPath(); for (let j = 0; j < 8; j++) { const q = j % 2 ? d * .32 : d, t = j * Math.PI / 4; g.lineTo(x + Math.cos(t) * q, y + Math.sin(t) * q); } g.fill(); }
+  } },
+  birds: { name: 'Birds', strength: .7, top: true, aside: true, draw(s, { color }) { s.birds(780, 330, 58, color, 7); s.birds(210, 230, 40, color, 5); } },
+  hills: { name: 'Hills and tents', strength: .9, draw(s, { base, color, soft }) {
+    const r = rand(21), ridge = (y, n, tone, seed) => { const q = rand(seed), pts = Array.from({ length: n * 2 + 1 }, (_, i) => [-600 + i * 1100 / n, base - y - (i % 2 ? 60 + q() * 100 : q() * 25)]); s.poly(tone, [-600, base + 900], ...pts, [1600, base + 900]); };
+    ridge(185, 8, soft(.62), 5); ridge(120, 6, soft(.38), 9);
+    for (let i = 0; i < 30; i++) { const x = -560 + i * 72 + r() * 30; if (x < 180 || x > 820) s.pine(x, base - 55 + r() * 16, 110 + r() * 110, soft(.12)); }
+    s.fill(color, (g) => { g.moveTo(-600, base - 50); g.quadraticCurveTo(500, base - 90, 1600, base - 50); g.lineTo(1600, base + 900); g.lineTo(-600, base + 900); });
+    s.tent(330, base - 52, 190, s.c.b, mix(s.c.a, '#ffffff', .4)); s.tent(660, base - 52, 220, mix(s.c.b, s.c.a, .5), mix(s.c.a, '#ffffff', .4));
+  } },
+  skyline: { name: 'Mosque skyline', strength: .75, draw(s, { base, color, soft }) {
+    for (const o of [-1000, 0, 1000]) { s.mosque(o + 270, base - 18, 300, soft(.4)); s.mosque(o + 960, base - 18, 280, soft(.4)); s.minaret(o + 90, base, 330, soft(.2)); s.minaret(o + 780, base, 440, color); s.mosque(o + 590, base, 380, color); s.mosque(o + 60, base, 200, color); }
+    s.rect(-900, base - 16, 2800, 900, color);
+  } },
+  flags: { name: 'Flags', strength: .95, draw(s, { base, color, soft, own }) {
+    const colors = own ? [color, soft(.7), soft(.35)] : undefined;
+    for (const [x, y, z, lean, flip] of [[40, 330, 135, -8, 1], [215, 265, 105, -3, 1], [960, 335, 140, 8, -1], [790, 262, 110, 4, -1]]) s.flag(x, base - y, z, { lean, flip, seed: x, pole: s.c.bg === color ? undefined : mix(color, '#000000', .2), ...(colors && { colors }) });
+  } },
+  circle: { name: 'Study circle', strength: .85, draw(s, { base, color, soft }) {
+    s.fill(soft(.55), (g) => g.ellipse(500, base + 20, 760, 95, 0, 0, 7)); s.rect(-900, base + 20, 2800, 900, soft(.55));
+    s.seated(base - 6, 150, color, 8);
+  } },
+  crowd: { name: 'Crowd', strength: .85, draw(s, { base, color, soft }) {
+    rows(6, [[205, 60], [160, 76], [95, 96]], (x, y, z, scarf, i) => { s.x.fillStyle = soft([.42, .2, 0][i]); figure(s.x, x, base + y, z, scarf); s.x.fill(); });
+  } },
+  lines: { name: 'Crowd in lines', strength: .6, bright: true, draw(s, { base, color }) {
+    const g = s.x;
+    g.strokeStyle = color; g.lineWidth = 2.6;
+    // Each one rubs out what is behind it, so only the lines that would be seen are left.
+    rows(14, [[175, 84], [105, 104], [30, 128]], (x, y, z, scarf) => { figure(g, x, base + y, z, scarf); g.globalCompositeOperation = 'destination-out'; g.fill(); g.globalCompositeOperation = 'source-over'; g.stroke(); });
+  } },
+  flowers: { name: 'Flowers', strength: 1, draw(s, { base, color, own }) {
+    const [a, b] = own ? [color, mix(color, '#ffffff', .35)] : [s.c.a, s.c.b];
+    for (const [side, f] of [[-1, 0], [1, 1]]) {
+      const at = (x) => 500 + side * (500 - x);
+      for (const [x, y, z, r] of [[60, 60, 150, .7], [190, 10, 130, .2], [300, 5, 100, -.5]]) s.leaf(at(x), base - y, z, side * r, mix('#3d6b45', a, .25));
+      for (const [x, y, r, q] of [[40, 40, 120, .2], [180, 5, 95, .9], [300, -10, 62, .4]]) s.flower(at(x), base - y, r, r > 100 ? a : b, q + f);
+    }
+  } },
+  lanterns: { name: 'Lanterns', strength: .95, top: true, bright: true, draw(s, { color, soft }) {
+    const g = s.x;
+    for (const [x, drop, z] of [[80, 190, 1], [205, 95, .72], [800, 80, .7], [925, 215, 1.05]]) s.within(() => {
+      g.strokeStyle = color; g.lineWidth = 4; g.beginPath(); g.moveTo(x, -700); g.lineTo(x, drop); g.stroke();
+      g.translate(x, drop); g.scale(z, z);
+      g.beginPath(); g.arc(0, 12, 11, 0, 7); g.stroke();
+      s.poly(color, [-12, 24], [12, 24], [44, 62], [-44, 62]); s.rect(-50, 60, 100, 13, color, 5);
+      s.poly(soft(.45), [-40, 73], [40, 73], [54, 122], [34, 184], [-34, 184], [-54, 122]); s.glow(0, 126, 62, '#fff2b8', .9);
+      g.lineWidth = 5; for (const q of [-1, 0, 1]) { g.beginPath(); g.moveTo(q * 40, 73); g.lineTo(q * 54, 122); g.lineTo(q * 34, 184); g.stroke(); }
+      s.rect(-42, 183, 84, 12, color, 5); s.poly(color, [-22, 195], [22, 195], [0, 224]);
+    });
+  } },
+  mic: { name: 'Microphone', strength: .8, aside: true, draw(s, { base, color, soft }) {
+    const g = s.x;
+    g.strokeStyle = color; g.lineWidth = 13; g.beginPath(); g.moveTo(860, base + 700); g.lineTo(860, base - 170); g.quadraticCurveTo(858, base - 225, 815, base - 262); g.stroke();
+    g.translate(790, base - 292); g.rotate(-.75);
+    s.poly(color, [-20, 40], [20, 40], [13, 122], [-13, 122]); s.rect(-34, 22, 68, 20, soft(.3), 7);
+    s.fill(color, (c) => c.roundRect(-40, -72, 80, 96, 40));
+    g.strokeStyle = soft(.45); g.lineWidth = 2.5; for (let i = -3; i <= 3; i++) { g.beginPath(); g.moveTo(i * 11, -66 + Math.abs(i) * 6); g.lineTo(i * 11, 18); g.moveTo(-37, -26 + i * 12); g.lineTo(37, -26 + i * 12); g.stroke(); }
+  } },
+};
+
 // ---------- templates ----------
 // Each one says what it is for, its colours and fonts, the example words a new poster starts with, and how to draw it.
 // They all use the same names for things, so a poster can change template and keep what was written.
@@ -431,6 +623,30 @@ const someone = (n, ...roles) => Array.from({ length: n }, (_, i) => ({ name: 'N
 const DATE = '24 January 2027', TIME = 'Sunday, 4:30 PM', PLACE = 'Unity Centre';
 
 export const TEMPLATES = {
+  bold: {
+    name: 'Big title', about: 'Unit conventions and meets', palette: 'maroon', fonts: ['tall', 'modern'], shape: 'rounded', stack: true, bg: { kind: 'smoke' }, items: ['crowd', 'lines'],
+    text: { kicker: '', title: 'Unit\nConvention', subtitle: '', date: DATE, time: '4:30 PM', place: PLACE }, guests: someone(1, 'Secretary'),
+    draw(s) {
+      const { H, c } = s, n = s.p.guests.length;
+      s.ground(() => s.paper());
+      const k = s.text('kicker', 100, H * .035, 800, 44, { size: 32, bold: true, align: 'center' });
+      const t = s.text('title', 190, Math.max(k.bottom, H * .035) + 12, 620, H * (n > 4 ? .24 : n ? .31 : .42), { size: 170, bold: true, font: 'title', align: 'center', upper: true, lh: INDIC.test(s.value('title')) ? 1.1 : .98 });
+      const p = s.label('place', t.none ? 500 : Math.max(620, t.x + t.w), t.bottom + 14, { size: 28, bold: true, align: t.none ? 'center' : 'right', back: c.a, r: 8, w: 760, px: .5, upper: true });
+      const u = s.text('subtitle', 120, p.bottom + (p.none ? 14 : 12), 760, 90, { size: 34, align: 'center' });
+      const line = [s.value('date'), s.value('time')].filter(Boolean).join('  |  '), d = line ? s.text('date', 100, u.bottom + 10, 800, 50, { words: line, size: 34, bold: true, align: 'center', max: 1 }) : u;
+      const g = s.text('tag', 100, d.bottom + 10, 800, 44, { size: 28, align: 'center' });
+      const end = H * .85, y = g.bottom + 24;
+      if (n === 1) {
+        const h = Math.max(140, Math.min(H * .33, end - y - 120)), w = h * .72;
+        s.photo(0, 500 - w / 2, y, w, h, { ring: 3, ringColor: mix(c.bg, '#000000', .75), back: mix(c.bg, c.a, .5) });
+        const m = s.text('guest-name-0', 120, y + h + 12, 760, 56, { size: 42, bold: true, align: 'center', upper: true, max: 1 });
+        s.text('guest-role-0', 120, m.bottom, 760, 48, { size: 28, align: 'center' });
+      } else if (n) s.people(60, y, 880, end - y, { ring: 3, ringColor: mix(c.bg, '#000000', .75), ratio: 1.2, largest: 300, backs: [mix(c.bg, c.a, .5)] });
+      s.logo(300, H * .865, 400, H * .085);
+      s.text('note', 100, H - 44, 800, 34, { size: 24, align: 'center' });
+      s.qr(825, H - 175, 145);
+    },
+  },
   rally: {
     name: 'Rally', about: 'Rallies and unit conferences', palette: 'sky', fonts: ['baloo', 'anek'], shape: 'circle',
     text: { kicker: '', title: '\u0d2f\u0d42\u0d23\u0d3f\u0d31\u0d4d\u0d31\u0d4d \u0d38\u0d2e\u0d4d\u0d2e\u0d47\u0d33\u0d28\u0d02', subtitle: '\u0d35\u0d3f\u0d26\u0d4d\u0d2f\u0d3e\u0d7c\u0d24\u0d4d\u0d25\u0d3f \u0d31\u0d3e\u0d32\u0d3f', date: DATE, time: TIME, place: PLACE }, guests: [],
@@ -453,7 +669,7 @@ export const TEMPLATES = {
       if (n) { s.people(150, y, 700, H * .19, { cols: 6, ring: 5 }); y += H * .2; }
       const halo = s.art ? mix(c.bg, '#ffffff', .75) : null, w = s.when(500, y, { align: 'center', size: 40, color: c.ink, halo });
       s.place(130, w.bottom + 16, 740, { align: 'center', size: 36, bold: true, color: c.ink, halo });
-      s.text('note', 100, H - 78, 800, 50, { size: 30, align: 'center', bold: true, color: '#ffffff' });
+      s.text('note', 100, H - 78, 800, 50, { size: 30, align: 'center', bold: true, color: s.art ? '#ffffff' : legible(c.bg, '#ffffff', c.ink2) });
       s.qr(805, H - 215, 165);
     },
   },
@@ -513,7 +729,7 @@ export const TEMPLATES = {
     },
   },
   spotlight: {
-    name: 'Speaker spotlight', about: 'One guest, shown large', palette: 'cream', fonts: ['tall', 'anek'], shape: 'arch',
+    name: 'Speaker spotlight', about: 'One guest, shown large', palette: 'cream', fonts: ['tall', 'anek'], shape: 'arch', floor: .815,
     text: { tag: 'Among us', title: 'Unit Conference', subtitle: '', date: DATE, time: '4:30 PM', place: PLACE }, guests: someone(1, 'What they do'),
     draw(s) {
       const { H, c } = s, foot = H * .815;
@@ -557,7 +773,7 @@ export const TEMPLATES = {
         s.text('guest-role-0', cx - 270, nm.bottom, 540, 50, { size: 30, align: 'center', color: deep });
       } else if (n) s.people(40, y, 700, room, { ring: 6, color: deep, ringColor: mix(c.bg, '#ffffff', .6), ratio: 1.15 });
       s.label('place', 330, H * .885 - 62, { size: 32, bold: true, align: 'center', back: deep, r: 30, px: .8, w: 620 });
-      s.text('note', 100, H - 50, 800, 36, { size: 26, align: 'center', color: '#ffffff' });
+      s.text('note', 100, H - 50, 800, 36, { size: 26, align: 'center', color: s.art ? '#ffffff' : legible(c.bg, '#ffffff', c.ink2) });
       s.qr(815, H * .72, 150);
     },
   },
@@ -597,7 +813,7 @@ export const TEMPLATES = {
         y += h + 24;
       }
       if (n) s.people(80, y, 840, Math.max(150, H * .76 - y), { ring: 5, color: '#ffffff', cols: 6, largest: 170 });
-      s.text('note', 100, H - 58, 800, 40, { size: 28, bold: true, align: 'center', color: '#ffffff' });
+      s.text('note', 100, H - 58, 800, 40, { size: 28, bold: true, align: 'center', color: s.art ? '#ffffff' : legible(c.bg, '#ffffff', c.ink2) });
       s.qr(820, H - 200, 150);
     },
   },
@@ -621,12 +837,12 @@ export const TEMPLATES = {
       const w = s.when(62, u.bottom + 26, { size: 38, back: c.a });
       const p = s.place(58, w.bottom + 16, s.p.qr ? 600 : 850, { size: 36, bold: true });
       if (n) s.people(40, p.bottom + 14, 920, Math.max(140, H * .87 - p.bottom - 20), { ring: 6, cols: 5, largest: 220 });
-      s.text('note', 100, H - 56, 800, 40, { size: 28, bold: true, align: 'center', color: '#ffffff' });
+      s.text('note', 100, H - 56, 800, 40, { size: 28, bold: true, align: 'center', color: s.art ? '#ffffff' : legible(c.bg, '#ffffff', c.ink2) });
       s.qr(745, u.bottom, 190);
     },
   },
   study: {
-    name: 'Study or book talk', about: 'Study sessions and book discussions', palette: 'ink', fonts: ['serif', 'anek'], shape: 'circle', main: 'Book cover',
+    name: 'Study or book talk', about: 'Study sessions and book discussions', palette: 'ink', fonts: ['serif', 'anek'], shape: 'circle', main: 'Book cover', floor: .62,
     text: { tag: 'Book talk', title: 'Name of\nthe book', subtitle: 'Study session', date: DATE, time: '8:30 PM', place: 'Online' }, guests: someone(1, 'Speaker'),
     draw(s) {
       const { H, c } = s, cut = H * .6, dark = c.ink, on = onto(dark), n = s.p.guests.length;
@@ -800,8 +1016,9 @@ export const fieldsOf = (p) => (HAS[p.template] || 'kicker title subtitle tag da
 // A new poster from a template, with its example words.
 export function starter(template, kind) {
   const t = TEMPLATES[template], s = { ...t, ...(t.starts?.[kind] || {}) };
-  return { template, ...(t.kinds && { kind: kind || Object.keys(t.kinds)[0] }), size: 'post', colors: [...PALETTES[s.palette]], fonts: [...s.fonts], shape: s.shape, text: { org: 'SIO', ...s.text, ...(!s.text.org && { org: 'SIO' }) }, guests: s.guests.map((g) => ({ ...g })), look: {}, extra: [], logos: [], bg: { kind: 'art', dim: .55 }, art: true, qr: '' };
+  return { template, ...(t.kinds && { kind: kind || Object.keys(t.kinds)[0] }), size: 'post', colors: [...PALETTES[s.palette]], fonts: [...s.fonts], shape: s.shape, text: { org: 'SIO', ...s.text, ...(!s.text.org && { org: 'SIO' }) }, guests: s.guests.map((g) => ({ ...g })), look: {}, extra: [], logos: [], pics: [], bg: { kind: 'art', dim: .55, ...s.bg }, items: (s.items || []).map(newItem), stack: !!s.stack, art: true, qr: '' };
 }
+export const newItem = (kind) => ({ kind, size: 1, strength: ITEMS[kind].strength, x: 0, y: 0 });
 
 const wordsIn = (p) => [...Object.values(p.text), ...p.guests.flatMap((g) => [g.name, g.role]), ...p.extra.map((e) => e.text)].join(' ');
 export const fontsFor = (p) => loadFonts([...p.fonts, ...(p.template === 'meet' ? ['script'] : [])], wordsIn(p));
@@ -814,6 +1031,16 @@ export function render(canvas, poster, images = {}, width) {
   const s = new Sheet(canvas.getContext('2d'), poster, images, W, H);
   s.x.clearRect(0, 0, 1000, s.H);
   TEMPLATES[poster.template].draw(s);
+  s.pics(false);
   poster.extra.forEach((e, i) => s.text(`extra:${i}`, 100, s.H / 2 - 40 + i * 20, 800, 300, { words: e.text?.trim() || '', size: 48, bold: true, align: 'center' }));
   return { hits: s.hits, height: s.H };
+}
+
+// Only the background and what is on it, small, for the choices in the editor.
+export function sample(canvas, poster, images = {}, width = 120) {
+  const [, w, h] = SIZES[poster.size] || SIZES.post;
+  canvas.width = width; canvas.height = Math.round(width * h / w);
+  const s = new Sheet(canvas.getContext('2d'), { ...poster, pics: [] }, images, canvas.width, canvas.height);
+  s.only = new Error('background done');
+  try { TEMPLATES[poster.template].draw(s); } catch (e) { if (e !== s.only) throw e; }
 }

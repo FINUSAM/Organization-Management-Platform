@@ -1,10 +1,11 @@
 // The posters screens: the list, choosing a template, and the editor. Loaded when someone opens Posters.
 // poster-art.js draws; this file changes what it draws. A poster is saved by itself shortly after each change.
 
-import { cropStart, FIELDS, FONTS, PALETTES, SIZES, TEMPLATES, fieldsOf, fontsFor, loadFonts, render, stack, starter } from './poster-art.js';
+import { cropStart, FIELDS, FONTS, GRAIN, ITEMS, PALETTES, SIZES, TEMPLATES, fieldsOf, fontsFor, loadFonts, newItem, render, sample, stack, starter } from './poster-art.js';
 
 const SHAPES = { circle: 'Circle', rounded: 'Rounded', square: 'Square', arch: 'Arch' };
-const GROUNDS = { art: 'Design', plain: 'Plain', gradient: 'Gradient', paper: 'Paper', dots: 'Dots', photo: 'Photo' };
+const GROUNDS = { art: 'Design', smoke: 'Smoky', spot: 'Spotlight', rays: 'Light rays', pools: 'Soft colors', gradient: 'Gradient', paper: 'Paper', dots: 'Dots', plain: 'Plain', photo: 'Photo' };
+const MIXED = ['smoke', 'pools']; // each has many mixes to go through
 const COLORS = ['Background', 'Text', 'Main', 'Second'];
 const LONG = ['title', 'subtitle', 'note', 'kicker'];
 const KEEP_DRAFT = 30 * 864e5;
@@ -33,10 +34,14 @@ export function clean(d) {
     guests: (Array.isArray(d?.guests) ? d.guests : base.guests).slice(0, 30).map((g) => ({ name: words(g?.name, 120), role: words(g?.role, 160), photo: pictureOf(g?.photo), crop: cropOf(g?.crop) })),
     extra: (Array.isArray(d?.extra) ? d.extra : []).slice(0, 10).map((e) => ({ text: words(e?.text) })),
     logos: (Array.isArray(d?.logos) ? d.logos : []).filter(Number.isInteger).slice(0, 4), main: pictureOf(d?.main), crop: cropOf(d?.crop),
-    bg: { kind: Object.hasOwn(GROUNDS, d?.bg?.kind) ? d.bg.kind : 'art', dim: within(d?.bg?.dim, 0, .95, .55), photo: pictureOf(d?.bg?.photo), crop: cropOf(d?.bg?.crop) },
+    bg: { kind: Object.hasOwn(GROUNDS, d?.bg?.kind) ? d.bg.kind : 'art', dim: within(d?.bg?.dim, 0, .95, .55), photo: pictureOf(d?.bg?.photo), crop: cropOf(d?.bg?.crop), seed: Math.round(within(d?.bg?.seed, 1, 9999, 1)), ...(Number.isFinite(d?.bg?.grain) && { grain: within(d.bg.grain, 0, 2, 0) }) },
+    stack: d?.stack === true,
+    items: (Array.isArray(d?.items) ? d.items : []).filter((i, at, list) => Object.hasOwn(ITEMS, i?.kind) && list.findIndex((o) => o?.kind === i.kind) === at).map((i) => ({
+      kind: i.kind, size: within(i.size, .4, 2.5, 1), strength: within(i.strength, .05, 1, ITEMS[i.kind].strength), x: within(i.x, -1, 1, 0), y: within(i.y, -1, 1, 0), ...(/^#[0-9a-f]{6}$/i.test(i.color) && { color: i.color }) })),
+    pics: (Array.isArray(d?.pics) ? d.pics : []).filter((v) => pictureOf(v?.photo)).slice(0, 6).map((v) => ({ photo: pictureOf(v.photo), strength: within(v.strength, .05, 1, 1), ...(v.behind && { behind: true }), ...(v.shade && { shade: true }) })),
   };
 }
-const usedImages = (p) => [...new Set([...p.guests.map((g) => g.photo?.id), p.main?.id, p.bg.photo?.id, ...p.logos].filter(Boolean))];
+const usedImages = (p) => [...new Set([...p.guests.map((g) => g.photo?.id), p.main?.id, p.bg.photo?.id, ...p.pics.map((v) => v.photo.id), ...p.logos].filter(Boolean))];
 
 // ---------- pictures ----------
 
@@ -51,7 +56,7 @@ const picture = (id) => {
   return loaded.get(id);
 };
 async function pictures(p) {
-  const out = {}, want = [...p.guests.map((g, i) => [`guest:${i}`, g.photo]), ['main', p.main], ['bg', p.bg.photo], ...p.logos.map((id, i) => [`logo:${i}`, { id }])];
+  const out = {}, want = [...p.guests.map((g, i) => [`guest:${i}`, g.photo]), ['main', p.main], ['bg', p.bg.photo], ...p.pics.map((v, i) => [`pic:${i}`, v.photo]), ...p.logos.map((id, i) => [`logo:${i}`, { id }])];
   await Promise.all(want.map(async ([key, v]) => { const img = v && await picture(v.id); if (img) { img.cutout = !!v.cut; out[key] = img; } }));
   return out;
 }
@@ -374,7 +379,7 @@ export async function editor(kit, id, current) {
   if (saved.data.upload) return finished(id, saved, all.programs);
   const DRAFT = `poster:${id}`, draft = K.recall(DRAFT, KEEP_DRAFT);
   let p = clean(draft?.data || saved.data), name = draft?.name || saved.name, program = draft && 'program' in draft ? draft.program : saved.program_id, version = draft?.version || saved.version, logos = all.logos;
-  let tab = K.recall('poster-tab')?.tab || 'text', sel = null, hits = [], images = {}, styling = null;
+  let tab = K.recall('poster-tab')?.tab || 'text', sel = null, hits = [], images = {}, styling = null, tuning = null;
   const past = [], kept = new Set(usedImages(p)); // photos taken off stay on the server while this is open, so Undo can bring them back
 
   const opens = () => sees(all.programs.find((g) => g.id === program)), home = () => (opens() ? `#/posters/${program}` : '#/posters'), forName = () => all.programs.find((g) => g.id === program)?.name;
@@ -479,7 +484,7 @@ export async function editor(kit, id, current) {
   const input = (path, value, label, long) => (long ? `<textarea data-path="${path}" rows="2" aria-label="${label}">${esc(value)}</textarea>` : `<input data-path="${path}" value="${esc(value)}" aria-label="${label}">`);
 
   const TABS = {
-    text: ['Text', () => `${fieldsOf(p).map((k) => block(k, FIELDS[k], input(`text.${k}`, p.text[k], FIELDS[k], LONG.includes(k)))).join('')}
+    text: ['Text', () => `${fieldsOf(p).map((k) => block(k, FIELDS[k], input(`text.${k}`, p.text[k], FIELDS[k], LONG.includes(k)) + (k === 'title' ? `<div class="switch" role="group" aria-label="Title style">${[['', 'Normal'], ['1', 'Stacked block']].map(([v, label]) => `<button type="button" data-stack="${v}" aria-pressed="${p.stack === !!v}">${label}</button>`).join('')}</div>` : ''))).join('')}
       ${p.extra.map((e, i) => block(`extra:${i}`, 'Extra text', input(`extra.${i}.text`, e.text, 'Extra text', true))).join('')}
       <button class="btn" type="button" data-addextra>${icon('plus')}Add text</button>`],
     guests: ['Guests', () => `${p.guests.map((g, i) => `<div class="part" data-part="guest:${i}"><div class="line"><span class="grow">${TEMPLATES[p.template].name === 'Speaker spotlight' && i ? 'Not shown on this template' : `Guest ${i + 1}`}</span>${i ? `<button class="link" type="button" data-upguest="${i}">Move up</button>` : ''}<button class="link" type="button" data-unguest="${i}">Remove</button></div>
@@ -489,15 +494,25 @@ export async function editor(kit, id, current) {
       <div class="part"><h3>Photo shape</h3><div class="switch">${Object.entries(SHAPES).map(([k, label]) => `<button type="button" data-shape="${k}" aria-pressed="${p.shape === k}">${label}</button>`).join('')}</div>
       <p class="muted small">A photo with its background already removed (PNG) stands free on Convention and Speaker spotlight.</p></div>`],
     photos: ['Background', () => `${TEMPLATES[p.template].main ? `<div class="part" data-part="main"><h3>${TEMPLATES[p.template].main}</h3>${photoPick('main', p.main, 'Add photo')}${p.main ? cropper('crop') : ''}</div>` : ''}
-      <div class="part"><h3>Background</h3><div class="choices">${Object.entries(GROUNDS).map(([k, label]) => `<button class="chip" type="button" data-ground="${k}" aria-pressed="${p.bg.kind === k}">${label}</button>`).join('')}</div>
+      <div class="part"><h3>Background</h3><div class="looks">${Object.entries(GROUNDS).map(([k, label]) => `<button type="button" data-ground="${k}" aria-pressed="${p.bg.kind === k}"><canvas data-try="ground:${k}" aria-hidden="true"></canvas>${label}</button>`).join('')}</div>
+        ${MIXED.includes(p.bg.kind) ? `<div class="line"><button class="btn" type="button" data-remix>Another mix</button></div>` : ''}${['art', 'photo', 'plain', 'paper'].includes(p.bg.kind) ? '' : slider('Grain', 'data-grain', p.bg.grain ?? GRAIN[p.bg.kind] ?? 0, 0, 2, .1)}
         ${p.bg.kind === 'photo' ? `${photoPick('bg.photo', p.bg.photo, 'Add background photo')}${p.bg.photo ? `${slider('Cover with color', 'data-dim', p.bg.dim, 0, .95, .05)}${cropper('bg.crop')}` : ''}` : ''}</div>
-      <label class="check"><input type="checkbox" data-art${p.art ? ' checked' : ''}><span>Show the drawings<small>Flags, crowds, buildings and other artwork of the template.</small></span></label>`],
+      <div class="part"><h3>Background items</h3><p class="muted small">Tap to put one on or take it off. You can use several, and adjust each one below.</p>
+        <div class="looks">${TEMPLATES[p.template].items ? '' : `<button type="button" data-own aria-pressed="${p.art}"><canvas data-try="own" aria-hidden="true"></canvas>Template's own</button>`}${Object.entries(ITEMS).map(([k, item]) => `<button type="button" data-item="${k}" aria-pressed="${p.items.some((i) => i.kind === k)}"><canvas data-try="item:${k}" aria-hidden="true"></canvas>${item.name}</button>`).join('')}</div></div>
+      ${p.items.map((it) => { const item = ITEMS[it.kind], tune = `data-tune="${it.kind}" data-prop`; return `<div class="part" data-part="item:${it.kind}"><div class="line"><span class="grow">${item.name}</span><button class="link" type="button" data-adjust="${it.kind}" aria-expanded="${tuning === it.kind}">Adjust</button><button class="link" type="button" data-item="${it.kind}">Remove</button></div>
+        ${tuning === it.kind ? `<div class="styles">${slider('Strength', `${tune}="strength"`, it.strength, .05, 1, .05)}${slider('Size', `${tune}="size"`, it.size, .4, 2.5, .05)}${item.whole ? '' : slider('Higher or lower', `${tune}="y"`, -it.y, -1, 1, .01)}${item.aside ? slider('Left and right', `${tune}="x"`, it.x, -1, 1, .01) : ''}
+          <div class="line"><label class="swatchin"><input type="color" ${tune}="color" value="${it.color || p.colors[item.bright ? 3 : 0]}"><span>Color</span></label><button class="link" type="button" data-untune="${it.kind}">Back to how it was</button></div></div>` : ''}</div>`; }).join('')}`],
     colors: ['Colors', () => `<div class="palettes">${Object.entries(PALETTES).map(([k, cs]) => `<button type="button" data-palette="${k}" aria-label="Colors: ${k}" aria-pressed="${cs.join() === p.colors.join()}">${cs.map((c) => `<i data-paint="${c}"></i>`).join('')}</button>`).join('')}</div>
       <div class="part"><h3>Your own</h3><div class="grid2">${COLORS.map((label, i) => `<label class="swatchin"><input type="color" data-color="${i}" value="${p.colors[i]}"><span>${label}</span></label>`).join('')}</div></div>`],
     fonts: ['Fonts', () => ['Title', 'Everything else'].map((label, i) => `<div class="part"><h3>${label}</h3><div class="fonts">${Object.entries(FONTS).map(([k, [text]]) => `<button type="button" data-font="${k}" data-at="${i}" aria-pressed="${p.fonts[i] === k}"><b data-face="${k}">Aa \u0d05</b><small>${text}</small></button>`).join('')}</div></div>`).join('')],
     logo: ['Logo and QR', () => `<div class="part" data-part="logo"><h3>Logos</h3><div class="logos">${logos.map((l) => `<div><button type="button" data-logo="${l.id}" aria-pressed="${p.logos.includes(l.id)}" aria-label="${esc(l.name || 'Logo')}"><img src="/api/poster-images/${l.id}" alt=""></button><button class="link" type="button" data-unlogo="${l.id}">Delete</button></div>`).join('')}
         <label class="add">${icon('plus')}<span>Add logo</span><input type="file" accept="image/*" data-newlogo></label></div>
         <p class="muted small">Tap a logo to put it on or take it off. Everyone who makes posters can use them. A PNG without a background looks best.</p>${p.logos.length ? slider('Logo size', 'data-look="logo" data-prop="size"', look('logo').size || 1, .4, 2.5, .05) : ''}</div>
+      <div class="part"><h3>Placed anywhere</h3><p class="muted small">A second logo or any picture, such as one over the title. Drag it on the poster to move it.</p>
+        <div class="line"><label class="btn">${icon('plus')}Add picture<input type="file" accept="image/*" data-newpic></label>${logos.length ? '<button class="btn" type="button" data-piclogo>Use a logo</button>' : ''}</div></div>
+      ${p.pics.map((v, i) => `<div class="part" data-part="pic:${i}"><div class="line"><span class="grow">Picture ${i + 1}</span><button class="link" type="button" data-unpic="${i}">Remove</button></div>${slider('Size', `data-look="pic:${i}" data-prop="size"`, look(`pic:${i}`).size || 1, .3, 3, .05)}${slider('Strength', `data-faint="${i}"`, v.strength, .05, 1, .05)}
+        <label class="check"><input type="checkbox" data-shade="${i}"${v.shade ? ' checked' : ''}><span>Dark shadow, so it stands out</span></label>
+        <label class="check"><input type="checkbox" data-behind="${i}"${v.behind ? ' checked' : ''}><span>Behind the words</span></label></div>`).join('')}
       <div class="part" data-part="qr"><h3>QR code</h3><input data-path="qr" value="${esc(p.qr)}" maxlength="213" inputmode="url" placeholder="A link, such as a form or a map" aria-label="Link for the QR code">${p.qr ? slider('QR size', 'data-look="qr" data-prop="size"', look('qr').size || 1, .5, 2, .05) : ''}</div>`],
     layout: ['Size and template', () => `<div class="part"><h3>Size</h3><div class="choices">${Object.entries(SIZES).map(([k, [label]]) => `<button class="chip" type="button" data-size="${k}" aria-pressed="${p.size === k}">${label}</button>`).join('')}</div></div>
       <div class="menu"><button data-retemplate><span class="grow">Change template</span><span class="muted">${TEMPLATES[p.template].name}</span>${icon('next')}</button><button data-straight><span class="grow">Put everything back in place</span><span class="muted">Undo all moves</span></button></div>`],
@@ -507,8 +522,22 @@ export async function editor(kit, id, current) {
     panel.innerHTML = TABS[tab][1]();
     // Colours and fonts are set here because the page does not allow styles inside its HTML.
     $$('[data-paint]', panel).forEach((i) => { i.style.background = i.dataset.paint; });
+    if (tab === 'photos') drawChoices();
     if (tab === 'fonts') $$('[data-face]', panel).forEach((b) => { b.style.fontFamily = stack(b.dataset.face); loadFonts([b.dataset.face], '\u0d05').then(() => {}); });
     title();
+  }
+  // Each choice of background and item, drawn small in this poster's own colors.
+  let choosing = 0;
+  async function drawChoices() {
+    const turn = ++choosing, none = { ...p, size: 'square', items: [], art: false };
+    for (const c of $$('[data-try]', panel)) {
+      if (turn !== choosing || !c.isConnected) return;
+      const [what, k] = c.dataset.try.split(':');
+      if (what === 'ground') sample(c, { ...none, art: true, bg: { ...p.bg, kind: k } }, images);
+      else if (what === 'item') sample(c, { ...none, bg: { ...p.bg, kind: 'plain' }, items: [{ ...newItem(k), strength: Math.max(.6, newItem(k).strength) }] });
+      else { c.width = 120; render(c, { ...p, size: 'square', items: [], pics: [], art: true, extra: [], text: {}, guests: [], logos: [], qr: '' }, {}, 120); }
+      await new Promise((r) => setTimeout(r));
+    }
   }
   const openTab = (k) => { tab = k; K.remember('poster-tab', { tab }); drawPanel(); };
   const redo = (fn, key) => { change(fn, key); drawPanel(); };
@@ -518,7 +547,7 @@ export async function editor(kit, id, current) {
     sel = key; outline();
     if (!key) return;
     const guest = /^guest(?::|-(?:name|role)-)(\d+)$/.exec(key), at = guest ? `guest:${guest[1]}` : key;
-    tab = guest ? 'guests' : key === 'main' ? 'photos' : key === 'logo' || key === 'qr' ? 'logo' : 'text';
+    tab = guest ? 'guests' : key === 'main' ? 'photos' : key === 'logo' || key === 'qr' || key.startsWith('pic:') ? 'logo' : 'text';
     if (tab === 'text') styling = key;
     drawPanel();
     const part = panel.querySelector(`[data-part="${CSS.escape(at)}"]`);
@@ -568,11 +597,15 @@ export async function editor(kit, id, current) {
     else if (d.look) change((q) => setLook(q, d.look, { [d.prop]: v }), `${d.look}.${d.prop}`);
     else if (d.crop) change((q) => put(q, d.crop, cropOf({ ...cropNow(d.crop), [d.prop]: v })), d.crop + d.prop);
     else if ('dim' in d) change((q) => { q.bg.dim = v; }, 'dim');
+    else if ('grain' in d) change((q) => { q.bg.grain = v; }, 'grain');
+    else if (d.tune) change((q) => { q.items.find((i) => i.kind === d.tune)[d.prop] = d.prop === 'y' ? -v : v; }, `item.${d.tune}.${d.prop}`);
+    else if (d.faint) change((q) => { q.pics[Number(d.faint)].strength = v; }, `faint${d.faint}`);
     else if (d.color) change((q) => { q.colors[Number(d.color)] = v; }, `color${d.color}`);
   });
   panel.addEventListener('change', async (e) => {
     const t = e.target, d = t.dataset;
-    if ('art' in d) return change((q) => { q.art = t.checked; });
+    if (d.shade) return change((q) => { q.pics[Number(d.shade)].shade = t.checked; });
+    if (d.behind) return change((q) => { q.pics[Number(d.behind)].behind = t.checked; });
     if (t.type !== 'file' || !t.files[0]) return;
     const file = t.files[0], button = t.closest('label'), n = p.guests.length;
     button.setAttribute('aria-busy', 'true'); t.disabled = true;
@@ -581,6 +614,9 @@ export async function editor(kit, id, current) {
         const { id: logo } = await sendPicture(file, 700, 'logo');
         logos = [...logos, { id: logo, name: file.name.replace(/\.\w+$/, '') }];
         if (current()) redo((q) => { q.logos = [...q.logos, logo].slice(-4); });
+      } else if ('newpic' in d) {
+        const photo = await sendPicture(file, 1000);
+        if (current()) addPic(photo);
       } else {
         const photo = await sendPicture(file, d.photo.startsWith('guests') ? 1000 : 1600);
         // The guests may have been changed while it was being sent.
@@ -588,6 +624,11 @@ export async function editor(kit, id, current) {
       }
     } catch (err) { K.toast(err.message); if (current()) drawPanel(); }
   });
+  function addPic(photo) {
+    if (p.pics.length >= 6) return K.toast('A poster can have up to 6 of these.');
+    redo((q) => { q.pics.push({ photo, strength: 1, shade: true }); });
+    select(`pic:${p.pics.length - 1}`);
+  }
   const dropGuestLooks = (q) => { for (const k of Object.keys(q.look)) if (k.startsWith('guest')) delete q.look[k]; };
   panel.addEventListener('click', async (e) => {
     const b = e.target.closest('button'); if (!b) return;
@@ -603,7 +644,24 @@ export async function editor(kit, id, current) {
     else if (d.upguest) redo((q) => { q.guests.splice(i - 1, 0, ...q.guests.splice(i, 1)); dropGuestLooks(q); });
     else if (d.nophoto) redo((q) => put(q, d.nophoto, null));
     else if (d.shape) redo((q) => { q.shape = d.shape; });
-    else if (d.ground) redo((q) => { q.bg.kind = d.ground; });
+    else if (d.ground) redo((q) => { q.bg.kind = d.ground; delete q.bg.grain; });
+    else if ('remix' in d) redo((q) => { q.bg.seed = q.bg.seed % 9999 + 1; });
+    else if ('own' in d) redo((q) => { q.art = !q.art; });
+    else if (d.item) redo((q) => {
+      const on = q.items.some((i) => i.kind === d.item);
+      // The first one chosen takes the place of the template's own drawings, which can be put back with a tap.
+      if (!on && !q.items.length) q.art = false;
+      q.items = on ? q.items.filter((i) => i.kind !== d.item) : [...q.items, newItem(d.item)];
+      tuning = on ? null : d.item;
+    });
+    else if (d.adjust) { tuning = tuning === d.adjust ? null : d.adjust; drawPanel(); }
+    else if (d.untune) redo((q) => { q.items = q.items.map((i) => (i.kind === d.untune ? newItem(i.kind) : i)); });
+    else if ('stack' in d) redo((q) => { q.stack = !!d.stack; });
+    else if (d.unpic) { sel = null; redo((q) => { const at = Number(d.unpic), n = q.pics.length; q.pics.splice(at, 1); for (let j = at; j < n; j++) { const next = q.look[`pic:${j + 1}`]; if (next) q.look[`pic:${j}`] = next; else delete q.look[`pic:${j}`]; } }); }
+    else if ('piclogo' in d) {
+      const l = logos.length === 1 ? logos[0].id : await K.dialog(`${K.dialogHead('Which logo?')}<div class="logos">${logos.map((x) => `<div><button type="button" data-logo="${x.id}" aria-label="${esc(x.name || 'Logo')}"><img src="/api/poster-images/${x.id}" alt=""></button></div>`).join('')}</div>`, (dd, close) => { dd.querySelector('.logos').onclick = (ev) => { const x = ev.target.closest('[data-logo]'); if (x) close(Number(x.dataset.logo)); }; });
+      if (l && current()) addPic({ id: l });
+    }
     else if (d.palette) redo((q) => { q.colors = [...PALETTES[d.palette]]; });
     else if (d.font) redo((q) => { q.fonts[Number(d.at)] = d.font; });
     else if (d.size) redo((q) => { q.size = d.size; });
@@ -621,7 +679,7 @@ export async function editor(kit, id, current) {
       redo((q) => {
         for (const k of Object.keys(FIELDS)) if (own(k)) next.text[k] = q.text[k];
         const sameGuests = JSON.stringify(q.guests.map((g) => [g.name, g.role, g.photo])) === JSON.stringify(before.guests.map((g) => [g.name, g.role, null]));
-        Object.assign(q, next, { size: q.size, logos: q.logos, qr: q.qr, extra: q.extra, main: q.main, crop: q.crop, guests: sameGuests ? next.guests : q.guests });
+        Object.assign(q, next, { size: q.size, logos: q.logos, pics: q.pics, qr: q.qr, extra: q.extra, main: q.main, crop: q.crop, guests: sameGuests ? next.guests : q.guests });
         if (next.kind === undefined) delete q.kind;
       });
     }

@@ -21,7 +21,7 @@ It is built for phones first, with a larger layout on desktop, and runs on Cloud
 - **Tasks** — list what has to be done for a program, such as launching its poster. Each task has someone responsible and a day to follow it up: a date, or some days before the program, which moves along with it. See what is late, due today or coming up across all programs, ask whoever is responsible on WhatsApp, and record "done" or "not yet" in one tap.
 - **Agenda** — list what happens in a program, in order, with the time and who does it.
 - **Report and photos** — end a program when it is over, then submit its report and add photos.
-- **Posters** — make a poster from one of 12 templates, for a program (its name, date, time and guests are filled in) or on its own. Change the words, colors, fonts, photos, background, logos and size, then download or share it. Posters made in another app can be uploaded and kept with the rest, and so can links to posts on Instagram, Facebook and elsewhere, shown with a preview. See [Posters](#posters).
+- **Posters** — make a poster from one of 13 templates, for a program (its name, date, time and guests are filled in) or on its own. Change the words, colors, fonts, photos, background, background items, logos and size, then download or share it. Posters made in another app can be uploaded and kept with the rest, and so can links to posts on Instagram, Facebook and elsewhere, shown with a preview. See [Posters](#posters).
 - **Works offline** — keep working without a connection; changes are sent when it is back. See [Working offline](#working-offline).
 - **Overview** — live counts of members by unit, type, tier and status.
 - **Test area** — an area with made-up people and programs, for trying things without touching the real ones.
@@ -89,8 +89,12 @@ The rules live in `src/access.js`. The server checks every request; the screens 
 
 ## Posters
 
-- **Templates:** rally, convention, guest line-up, speaker spotlight, Fajr gathering, camp, meet, study or book talk, screening, new leaders, clean, and wishes (with versions for condolences and days to remember).
+- **Templates:** big title, rally, convention, guest line-up, speaker spotlight, Fajr gathering, camp, meet, study or book talk, screening, new leaders, clean, and wishes (with versions for condolences and days to remember).
 - **Editing:** tap anything on the poster to change it, or drag it to move it. Changes save by themselves, and Undo takes them back.
+- **Background:** the template's own, smoky, spotlight, light rays, soft colors, gradient, paper, dots, plain or a photo, with as much grain as you like. "Another mix" gives the smoky and soft ones a new look.
+- **Background items:** a crowd (solid or in lines), flags, a mosque skyline, a study circle, hills and tents, flowers, birds, lanterns, a moon and stars, a microphone or a pattern. Use several, and set the strength, size, height and color of each. They follow the poster's colors and stay behind the words.
+- **Stacked title:** makes every line of the title equally wide, as one solid block.
+- **Pictures placed anywhere:** a second logo or any picture, over the title or behind the words.
 - **Sizes:** Instagram post, story, square and A4 for print, as JPG or PNG. The layout adjusts to each size.
 - **Photos:** a photo whose background is already removed (PNG) keeps its see-through parts.
 - **Uploads:** a finished poster (JPG or PNG) can be added to a program as it is. It can be shared, replaced or deleted, but the words on it cannot be edited.
@@ -98,7 +102,7 @@ The rules live in `src/access.js`. The server checks every request; the screens 
 - **Logos:** added once, then available to everyone who makes posters.
 - **Two people editing one poster:** whoever saves second gets their version saved as a copy, so neither is lost.
 
-To add a template, add an entry to `TEMPLATES` in `public/poster-art.js`.
+To add a template or a background item, add an entry to `TEMPLATES` or `ITEMS` in `public/poster-art.js`.
 
 The fonts in `public/fonts/` are free to use and share under the SIL Open Font License. See `public/fonts/LICENSES.txt`.
 

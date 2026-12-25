@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import assert from 'node:assert/strict';
 import ExcelJS from 'exceljs';
 import { makeXlsx } from '../public/xlsx.js';
+import { FONTS, ITEMS, PALETTES, TEMPLATES, starter } from '../public/poster-art.js';
 import { linkOf, pageAbout, wholePicture } from '../src/links.js';
 
 const PORT = 8799, BASE = `http://localhost:${PORT}`, CODE = 'test-setup-code';
@@ -893,6 +894,14 @@ try {
     assert.deepEqual(pageAbout('<meta property="og:title" content="Page on Instagram: &quot;Grand rally &#x1f389;\nJoin us&quot;"><meta content="https://a.b/c.jpg?x=1&amp;y=2" property="og:image">'), { title: 'Grand rally 🎉', image: 'https://a.b/c.jpg?x=1&y=2' });
     assert.equal(wholePicture('<img class="x" src="https://a.b/no.jpg"><img class="EmbeddedMediaImage" alt="A" src="https://a.b/full.jpg?x=1&amp;y=2" srcset="https://a.b/small.jpg 640w">'), 'https://a.b/full.jpg?x=1&y=2'); assert.equal(wholePicture('<p>'), '');
     const policy = readFileSync('public/_headers', 'utf8'); for (const h of ['www.instagram.com', 'www.facebook.com', 'www.youtube-nocookie.com', 'platform.twitter.com']) assert.ok(policy.includes(`https://${h}`), h);
+  });
+  await check('poster templates only use colors, fonts and background items that exist', async () => {
+    for (const [k, t] of Object.entries(TEMPLATES)) for (const kind of t.kinds ? Object.keys(t.kinds) : [undefined]) {
+      const p = starter(k, kind);
+      assert.equal(p.colors.length, 4, k); assert.ok(p.fonts.every((f) => FONTS[f]), k); assert.ok(p.items.every((i) => ITEMS[i.kind] && i.strength > 0), k);
+      assert.equal(p.bg.kind, k === 'bold' ? 'smoke' : 'art'); assert.equal(p.stack, k === 'bold');
+    }
+    for (const c of Object.values(PALETTES)) assert.ok(c.length === 4 && c.every((x) => /^#[0-9a-f]{6}$/.test(x)));
   });
   await check('password guessing is stopped', async () => {
     let last; for (let i = 0; i < 9; i++) last = await anon('POST', '/login', { phone: '+919000000000', password: 'guess' + i });
