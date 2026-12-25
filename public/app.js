@@ -66,6 +66,8 @@ const ICONS = {
   up: '<path d="m6 15 6-6 6 6"/>',
   swap: '<path d="M7 4 3 8l4 4M3 8h14M17 12l4 4-4 4M21 16H7"/>',
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  poster: '<rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 7.5h8M8 11h5"/><path d="m4.5 18.5 4.5-4 3 2.5 3-3 4.5 4"/>',
+  undo: '<path d="M8 5 3.5 9.5 8 14"/><path d="M4 9.5h10a6 6 0 0 1 0 12h-3"/>',
   star: '<path d="m12 3.5 2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.3-4.1 5.9-.9z"/>',
 };
 ICONS.missed = ICONS.phone + '<path d="m16 2 6 6M22 2l-6 6"/>';
@@ -83,18 +85,19 @@ const can = {
   programs: (need = 'read') => !!me.is_admin || atLeast(me.programs_access, need),
   program: (id, need = 'read') => can.programs(need) || !!me.program_ids?.includes(id),
   somePrograms: () => can.programs() || !!me.program_ids?.length,
+  posters: () => !!me.posters || can.programs('write') || !!me.program_ids?.length,
   phones: () => can.people() || can.programs('write') || !!me.program_ids?.length,
 };
-const mayOpen = (screen, id) => screen === 'calls' || (screen === 'logins' ? !!me.is_admin
-  : ['people', 'overview'].includes(screen) ? can.people() : ['programs', 'schedule', 'calendar'].includes(screen) ? can.somePrograms() : can.program(id));
+const mayOpen = (screen, id) => screen === 'calls' || (screen === 'posters' || screen === 'poster' ? can.posters() : (screen === 'logins' ? !!me.is_admin
+  : ['people', 'overview'].includes(screen) ? can.people() : ['programs', 'schedule', 'calendar'].includes(screen) ? can.somePrograms() : can.program(id)));
 const homeScreen = () => (can.somePrograms() ? 'programs' : 'calls');
 // The same short form the server sends with every answer.
-const accessTag = (u) => (u.is_admin ? 'admin' : [u.people_access, u.programs_access, ...(u.program_ids || [])].join(' '));
+const accessTag = (u) => (u.is_admin ? 'admin' : [u.people_access, u.programs_access, ...(u.program_ids || []), ...(u.posters ? ['posters'] : [])].join(' '));
 // Their access in a few words, for the list of logins and their own account.
 function accessText(p) {
   if (p.is_admin) return 'Admin';
   const n = p.programs_access === 'write' ? 0 : p.program_ids?.length || 0, some = `edit ${n} program${n === 1 ? '' : 's'}`;
-  const parts = [{ read: 'view people', write: 'edit people' }[p.people_access], { read: 'view programs', write: 'edit all programs' }[p.programs_access], n && some].filter(Boolean).join(', ');
+  const parts = [{ read: 'view people', write: 'edit people' }[p.people_access], { read: 'view programs', write: 'edit all programs' }[p.programs_access], n && some, p.posters && p.programs_access !== 'write' && !n && 'make posters'].filter(Boolean).join(', ');
   return parts ? parts[0].toUpperCase() + parts.slice(1) : 'Caller only';
 }
 
@@ -138,7 +141,7 @@ async function request(method, path, body, op) {
   let res;
   try {
     res = await fetch('/api' + path, {
-      method, headers: { ...(body && { 'Content-Type': 'application/json' }), ...(op && { 'X-Op': op }) }, body: body && JSON.stringify(body), signal: AbortSignal.timeout(path.endsWith('/photos') ? 120000 : 20000),
+      method, headers: { ...(body && { 'Content-Type': 'application/json' }), ...(op && { 'X-Op': op }) }, body: body && JSON.stringify(body), signal: AbortSignal.timeout(/\/(photos|poster-images)$/.test(path) ? 120000 : 20000),
     });
   } catch (e) { setOnline(false); throw e; }
   setOnline(true);
@@ -474,7 +477,7 @@ function account() {
 
 // ---------- frame and routing ----------
 
-const NAV = [['programs', 'Programs', 'programs'], ['calls', 'My calls', 'phone'], ['people', 'People', 'people'], ['overview', 'Overview', 'overview']];
+const NAV = [['programs', 'Programs', 'programs'], ['calls', 'My calls', 'phone'], ['posters', 'Posters', 'poster'], ['people', 'People', 'people'], ['overview', 'Overview', 'overview']];
 
 function frame(current, html) {
   const links = NAV.filter(([k]) => mayOpen(k)).map(([k, label, i]) => `<a href="#/${k}"${k === current ? ' aria-current="page"' : ''}>${icon(i)}${label}</a>`).join('');
@@ -548,7 +551,10 @@ function wireTools(f, defs, changed) {
   return relabel;
 }
 
-const screens = { programs: programsScreen, schedule: scheduleScreen, calendar: calendarScreen, program: programScreen, team: teamScreen, agenda: agendaScreen, report: reportScreen, calls: callsScreen, people: peopleScreen, logins: loginsScreen, overview: overviewScreen };
+const screens = { programs: programsScreen, schedule: scheduleScreen, calendar: calendarScreen, program: programScreen, team: teamScreen, agenda: agendaScreen, report: reportScreen, calls: callsScreen, people: peopleScreen, logins: loginsScreen, overview: overviewScreen,
+  // Making posters needs a good deal of code, so it is only loaded by whoever opens it.
+  posters: async (...a) => (await import('./posters.js')).list(kit, ...a), poster: async (...a) => (await import('./posters.js')).editor(kit, ...a) };
+const kit = { $, $$, esc, icon, api, frame: (...a) => frame(...a), dialog, dialogHead, confirmDialog, toast, onSubmit, visitHash: (to) => visitHash(to), remember, recall, dates, stageOf, STAGE_ORDER, keep: offline.save };
 let visit = 0, shown = null, touched = false;
 for (const type of ['pointerdown', 'keydown', 'wheel', 'touchstart']) addEventListener(type, () => { touched = true; }, { capture: true, passive: true });
 const MISSING = Symbol('not saved on this device');
@@ -598,7 +604,7 @@ async function go() {
 
 // Back undoes "going into" something. It never retraces every tab that was looked at: moving between the
 // main screens, or between a program's pages, replaces the current step, and only opening a program adds one.
-const depth = (hash) => (/^#\/(program|team|agenda|report)\//.test(hash) ? 1 : 0);
+const depth = (hash) => (/^#\/(program|team|agenda|report|poster)\//.test(hash) ? 1 : 0);
 let landing = null;
 function visitHash(to) {
   const from = location.hash;
@@ -1310,9 +1316,10 @@ async function programScreen(id, current) {
   };
   if ($('#status')) $('#status').onclick = (e) => { const b = e.target.closest('[data-stage]'); if (b) moveTo(b.dataset.stage); };
   $('#more').onclick = async () => {
-    const todo = await dialog(`${dialogHead(program.name)}<div class="menu">${edits ? `<button data-do="edit"><span class="grow">Edit name or date</span>${icon('next')}</button>` : ''}${Object.entries(!edits ? {} : { planned: { running: 'Start program' }, running: { ended: 'End program', planned: 'Move back to planned' }, dropped: { planned: 'Put back in the plan' }, ended: { running: 'Open again' } }[stageOf(program)]).map(([to, label]) => `<button data-do="${to}"><span class="grow">${label}</span>${icon('next')}</button>`).join('')}<button data-do="export"><span class="grow">Download Excel</span><span class="muted">${plural(visible().length)}</span></button></div>`,
+    const todo = await dialog(`${dialogHead(program.name)}<div class="menu">${edits ? `<button data-do="edit"><span class="grow">Edit name or date</span>${icon('next')}</button>` : ''}${Object.entries(!edits ? {} : { planned: { running: 'Start program' }, running: { ended: 'End program', planned: 'Move back to planned' }, dropped: { planned: 'Put back in the plan' }, ended: { running: 'Open again' } }[stageOf(program)]).map(([to, label]) => `<button data-do="${to}"><span class="grow">${label}</span>${icon('next')}</button>`).join('')}${can.posters() ? `<button data-do="poster"><span class="grow">Make a poster</span>${icon('next')}</button>` : ''}<button data-do="export"><span class="grow">Download Excel</span><span class="muted">${plural(visible().length)}</span></button></div>`,
       (d, close) => { $$('[data-do]', d).forEach((b) => { b.onclick = () => close(b.dataset.do); }); });
     if (todo === 'export') exportExcel();
+    if (todo === 'poster') { remember('poster-for', { program: id }); visitHash('#/posters'); }
     if (todo in STAGE) moveTo(todo);
     if (todo === 'edit') { const r = await programForm(program); if (r) r.deleted ? visitHash('#/programs') : go(); }
   };
@@ -1866,6 +1873,7 @@ const loginFields = (p) => `<form class="grid2" id="access"><h2 class="wide">Log
     <div data-levels>
       ${levelPick('people_access', 'People', p.people_access, { none: 'No access', read: 'View', write: 'Edit' })}
       ${levelPick('programs_access', 'Programs', p.programs_access, { none: 'No access', read: 'View all', write: 'Edit all' })}
+      <label class="check" data-makes><input type="checkbox" name="posters"${p.posters ? ' checked' : ''}><span>Can make posters<small>Whoever can edit a program can already make them.</small></span></label>
       <div data-some><h3>Can edit these programs</h3><div class="picks" data-picks><p class="muted small">Loading…</p></div></div>
       <p class="muted small" data-says></p></div></div>
   <label class="field wide">${p.can_login && !p.new_login ? 'New password (leave empty to keep the current one)' : 'Starting password (at least 8 characters)'}<input name="password" type="text" minlength="8" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
@@ -1881,10 +1889,11 @@ function wireLogin(d, p, done) {
     $('[data-levels]', form).hidden = form.is_admin.checked;
     $('[data-some]', form).hidden = programs === 'write';
     const n = programs === 'write' ? 0 : picked.size;
+    $('[data-makes]', form).hidden = programs === 'write' || n > 0;
     $('[data-says]', form).textContent = [
       { none: 'Cannot open People.', read: 'Can see everyone\'s details, but not change them.', write: 'Can add, change and delete people, except those who log in.' }[folks],
       { none: n ? `Sees only the ${n === 1 ? 'program' : `${n} programs`} ticked above, and can change ${n === 1 ? 'it' : 'them'}.` : 'Cannot open Programs.', read: `Can see every program${n ? `, and change ${n === 1 ? 'the one' : `the ${n}`} ticked above` : ', but not change them'}.`, write: 'Can create, change and delete every program.' }[programs],
-      'Can always follow up the people assigned to them.'].join(' ');
+      (form.posters.checked || n || programs === 'write') && 'Can make posters.', 'Can always follow up the people assigned to them.'].filter(Boolean).join(' ');
   };
   form.addEventListener('change', (e) => {
     if (e.target.dataset.program) picked[e.target.checked ? 'add' : 'delete'](Number(e.target.dataset.program));
@@ -1897,7 +1906,7 @@ function wireLogin(d, p, done) {
   }).catch((e) => { $('[data-picks]', form).innerHTML = `<p class="error">${esc(e.message)}</p>`; });
   onSubmit(form, async () => {
     const row = await api('PUT', `/people/${p.id}/access`, { can_login: form.can_login.checked, is_admin: form.is_admin.checked, password: form.password.value || undefined,
-      people_access: form.people_access.value, programs_access: form.programs_access.value, ...(listed && { program_ids: [...picked] }) });
+      people_access: form.people_access.value, programs_access: form.programs_access.value, posters: form.posters.checked, ...(listed && { program_ids: [...picked] }) });
     keepPerson(row);
     toast(row.can_login ? `${row.name} can log in with ${row.phone}` : `${row.name} can no longer log in`);
     done();

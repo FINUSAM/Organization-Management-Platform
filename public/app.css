@@ -514,3 +514,38 @@ section.ask > div { display: grid; gap: .6rem; } section.ask p { display: flex; 
   .plan .what { grid-column: 2; grid-row: 1; } .plan .state { grid-column: 3; grid-row: 1; }
   section.ask { max-width: 46rem; } section.ask > div { grid-template-columns: minmax(0, 1fr) 24rem; align-items: center; } section.ask p { display: grid; gap: 0; }
 }
+
+/* posters */
+.posters { display: grid; grid-template-columns: repeat(auto-fill, minmax(9.5rem, 1fr)); gap: 1.2rem .9rem; }
+.posters > * { display: grid; align-content: start; gap: .1rem; border: 0; background: none; padding: 0; text-align: left; text-decoration: none; min-width: 0; }
+.posters img, .posters canvas { width: 100%; height: auto; aspect-ratio: 4 / 5; object-fit: contain; background: var(--soft); border-radius: .6rem; margin-bottom: .4rem; display: block; }
+.posters b { font-weight: 600; overflow-wrap: anywhere; } .posters small { color: var(--muted); font-size: .85rem; }
+.posters [aria-current] canvas { outline: 3px solid var(--ink); outline-offset: 2px; }
+.editor { display: grid; gap: .6rem; grid-template-columns: minmax(0, 1fr); }
+.stage { position: sticky; top: 0; z-index: 3; background: var(--bg); display: grid; grid-template-columns: minmax(0, 1fr); gap: .4rem; margin: calc(-1.1rem - env(safe-area-inset-top)) calc(var(--pad) * -1) 0; padding: calc(.4rem + env(safe-area-inset-top)) var(--pad) .3rem; border-bottom: 1px solid var(--line); }
+.stage .btn { min-height: 2.75rem; } .stage .btn.square { width: 2.75rem; }
+.canvas { display: flex; justify-content: center; min-width: 0; overflow: visible; } #board { flex: none; }
+#board { position: relative; touch-action: none; user-select: none; cursor: pointer; } #board canvas { width: 100%; height: 100%; display: block; border-radius: .35rem; box-shadow: 0 1px 10px rgb(0 0 0 / .18); }
+#sel { position: absolute; border: 2px solid #1f7aff; border-radius: 4px; box-shadow: 0 0 0 1px rgb(255 255 255 / .8); pointer-events: none; }
+.status { display: flex; justify-content: space-between; gap: 1rem; min-height: 1.3rem; } #name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } #saved { text-align: right; }
+.side { display: grid; gap: .8rem; align-content: start; min-width: 0; grid-template-columns: minmax(0, 1fr); } #panel { display: grid; gap: .3rem; }
+.part { display: grid; gap: .5rem; padding: .6rem 0; grid-template-columns: minmax(0, 1fr); scroll-margin: 60dvh 0 6rem; } .part + .part { border-top: 1px solid var(--line); }
+.part h3 { font-size: 1rem; } .part .switch button { padding: 0 .3rem; } .part textarea { min-height: 3rem; }
+.line { display: flex; align-items: center; gap: .5rem; } .line .grow { flex: 1; min-width: 0; color: var(--muted); font-size: .9rem; } .line .link { min-height: 2.4rem; font-size: .9rem; }
+.styles { display: grid; gap: .5rem; background: var(--soft); border-radius: .75rem; padding: .7rem .9rem; } .styles .switch { background: var(--bg); } .styles .switch [aria-pressed=true] { background: var(--soft); }
+.slide { display: grid; grid-template-columns: 7.5rem minmax(0, 1fr); align-items: center; gap: .75rem; min-height: 2.5rem; font-size: .9rem; } .slide input { padding: 0; min-height: 2rem; border: 0; background: none; accent-color: var(--ink); }
+.swatchin { display: flex; align-items: center; gap: .6rem; min-height: 3rem; } input[type=color] { width: 3rem; min-height: 2.5rem; height: 2.5rem; padding: .2rem; flex: none; }
+.choices { display: flex; flex-wrap: wrap; gap: .4rem; } .choices .chip { border: 1px solid var(--line); } .choices .chip[aria-pressed=true] { background: var(--ink); color: var(--bg); border-color: var(--ink); } .choices .chip[aria-pressed=true] b { color: inherit; }
+.palettes { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .6rem; padding: .4rem 0; }
+.palettes button { display: grid; grid-template-columns: 1fr 1fr; padding: 0; height: 3.4rem; border: 1px solid var(--line); border-radius: .7rem; overflow: hidden; } .palettes [aria-pressed=true], .fonts [aria-pressed=true], .logos [aria-pressed=true] { outline: 2px solid var(--ink); outline-offset: 2px; }
+.fonts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .6rem; } .fonts button { display: grid; justify-items: center; gap: .1rem; border: 1px solid var(--line); border-radius: .7rem; background: none; padding: .5rem .2rem; } .fonts b { font-size: 1.4rem; font-weight: 800; line-height: 1.5; } .fonts small { color: var(--muted); }
+.logos { display: grid; grid-template-columns: repeat(auto-fill, minmax(6.5rem, 1fr)); gap: .7rem; } .logos > div { display: grid; justify-items: center; } .logos button[data-logo] { width: 100%; height: 5rem; border: 1px solid var(--line); border-radius: .7rem; background: #fff repeating-conic-gradient(#e4e4e4 0 25%, #fff 0 50%) 0 0 / 14px 14px; padding: .5rem; } .logos img { width: 100%; height: 100%; object-fit: contain; }
+.logos .add { height: 5rem; border: 1px dashed var(--grey); border-radius: .7rem; display: grid; place-content: center; justify-items: center; font-size: .9rem; position: relative; cursor: pointer; }
+:is(.line, .logos) label:has([type=file]) { position: relative; overflow: hidden; cursor: pointer; } :is(.line, .logos) [type=file] { position: absolute; inset: 0; opacity: 0; cursor: pointer; height: 100%; min-height: 0; padding: 0; }
+:is(.btn, .add)[aria-busy=true] { opacity: .5; }
+.getting { display: grid; grid-template-columns: 5.5rem minmax(0, 1fr); gap: 1rem; align-items: start; } .getting canvas { width: 100%; height: auto; border-radius: .3rem; box-shadow: 0 1px 8px rgb(0 0 0 / .2); } .getting > div { display: grid; gap: .5rem; grid-template-columns: minmax(0, 1fr); } .getting .chip { justify-content: space-between; flex: 1 1 100%; min-width: 0; padding-inline: .8rem; } .getting .chip b { font-size: .8rem; font-weight: 400; }
+.nav a { overflow: hidden; }
+@media (min-width: 1024px) {
+  dialog.large { width: min(60rem, 92vw); } .posters { grid-template-columns: repeat(auto-fill, minmax(12rem, 1fr)); }
+  .editor { grid-template-columns: minmax(0, 1fr) 25rem; gap: 2.5rem; align-items: start; } .stage { margin: 0; padding: 0; border: 0; top: 1.5rem; } .side { padding-bottom: 3rem; } .part { scroll-margin: 6rem 0; }
+}

@@ -20,7 +20,7 @@ function client() {
   return async (method, path, body, headers = {}) => {
     const r = await fetch(BASE + '/api' + path, { method, headers: { 'Content-Type': 'application/json', Cookie: cookie, ...headers }, body: body && JSON.stringify(body) });
     const set = r.headers.get('set-cookie'); if (set) cookie = set.split(';')[0];
-    return { status: r.status, data: await r.json(), set };
+    return { status: r.status, data: await r.json().catch(() => null), set };
   };
 }
 let passed = 0, failed = 0;
@@ -526,6 +526,45 @@ try {
     await admin('DELETE', `/programs/${one}`); assert.deepEqual(await now(), ['read', 'none', []]);
     await admin('PUT', `/people/${C}/access`, { can_login: false }); assert.deepEqual(await now(), ['none', 'none', []]);
     await admin('DELETE', `/programs/${two}`);
+  });
+  await check('posters: made by whoever may, saved without overwriting unseen, unused photos cleaned up', async () => {
+    const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 0xff, 0xd9]).toString('base64'), png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0]).toString('base64');
+    const g = (await admin('POST', '/programs', { name: 'With poster', date: '2027-01-24' })).data.id;
+    await admin('POST', `/programs/${g}/agenda`, { title: 'Talk', lead: 'Speaker', start_time: '16:30' });
+    const image = async (b) => admin('POST', '/poster-images', { key: crypto.randomUUID(), kind: 'photo', data: jpeg, ...b });
+    const photo = (await image({})).data.id, logo = (await image({ kind: 'logo', name: 'Unit', data: png })).data.id, key = crypto.randomUUID();
+    assert.equal((await image({ key })).data.id, (await image({ key })).data.id);
+    for (const bad of [{ data: 'PHN2Zz4=' }, { data: '' }, { key: 'x' }, { data: 'iVBORw0KGgo*' }]) assert.equal((await image(bad)).status, 400, JSON.stringify(bad));
+    const body = { name: 'Rally', program_id: g, data: { template: 'rally', size: 'post' }, images: [photo, logo], thumb: jpeg };
+    const p = (await admin('POST', '/posters', body)).data;
+    assert.deepEqual([p.name, p.program_id, p.version, p.size, p.data.template], ['Rally', g, 1, 'post', 'rally']);
+    for (const bad of [{ data: null }, { data: [] }, { data: { x: 'y'.repeat(60001) } }, { thumb: png }]) assert.equal((await admin('POST', '/posters', { ...body, ...bad })).status, 400);
+    assert.equal((await admin('PUT', `/posters/${p.id}`, { ...body, name: 'Rally 2', version: 1 })).data.version, 2);
+    assert.equal((await admin('PUT', `/posters/${p.id}`, { ...body, name: 'Late', version: 1 })).status, 409);
+    const all = (await admin('GET', '/posters')).data;
+    assert.equal(all.posters.find((x) => x.id === p.id).name, 'Rally 2'); assert.ok(!('data' in all.posters[0])); assert.ok(all.logos.some((l) => l.id === logo)); assert.ok(all.programs.some((x) => x.id === g));
+    assert.deepEqual((await admin('GET', `/posters/program/${g}`)).data.agenda, [{ start_time: '16:30', title: 'Talk', lead: 'Speaker' }]);
+
+    const set = (access) => admin('PUT', `/people/${C}/access`, { can_login: true, people_access: 'none', programs_access: 'none', program_ids: [], posters: false, ...access });
+    const tries = [['GET', '/posters'], ['GET', `/posters/${p.id}`], ['GET', `/posters/${p.id}/thumb`], ['GET', `/posters/program/${g}`], ['POST', '/posters', {}], ['PUT', `/posters/${p.id}`, {}], ['DELETE', '/posters/9999'], ['POST', '/poster-images', {}], ['GET', `/poster-images/${photo}`], ['DELETE', '/poster-images/9999']];
+    await set({ password: 'caller-pass-6' });
+    assert.equal((await caller('POST', '/login', { phone: callerPhone, password: 'caller-pass-6' })).status, 200);
+    for (const [access, allowed] of [[{}, false], [{ people_access: 'write', programs_access: 'read' }, false], [{ posters: true }, true], [{ program_ids: [g] }, true], [{ programs_access: 'write' }, true]]) {
+      await set(access);
+      for (const [m, path, b] of tries) assert.equal((await caller(m, path, b)).status !== 403, allowed, `${JSON.stringify(access)} ${m} ${path}`);
+    }
+    await set({ posters: true });
+    assert.equal((await admin('PUT', `/people/${C}/access`, { can_login: true })).data.posters, 1); // left as it was when not mentioned
+    assert.equal((await caller('GET', '/programs')).status, 403);
+    assert.equal((await caller('GET', '/me')).data.user.posters, 1);
+    await set({});
+
+    await admin('DELETE', `/programs/${g}`);
+    assert.equal((await admin('GET', `/posters/${p.id}`)).data.program_id, null);
+    await admin('DELETE', `/posters/${p.id}`);
+    assert.equal((await admin('GET', `/posters/${p.id}`)).status, 404);
+    assert.equal((await admin('GET', `/poster-images/${photo}`)).status, 200); // still within its day
+    await admin('DELETE', `/poster-images/${logo}`); assert.equal((await admin('GET', `/poster-images/${logo}`)).status, 404);
   });
   await check('password guessing is stopped', async () => {
     let last; for (let i = 0; i < 9; i++) last = await anon('POST', '/login', { phone: '+919000000000', password: 'guess' + i });

@@ -17,6 +17,7 @@ It is built for phones first, with a larger layout on desktop, and runs on Cloud
 - **Responsibilities** — put people in charge of things in a program, such as convenor, food, delegation or media. Add more to the list at any time, and set aside the ones a program does not need.
 - **Agenda** — list what happens in a program, in order, with the time and who does it.
 - **Report and photos** — end a program when it is over, then submit its report and add photos.
+- **Posters** — make a poster from one of 12 templates, filled in from a program if you like. Change the words, colors, fonts, photos, background, logos and size, then download or share it. See [Posters](#posters).
 - **Works offline** — keep working without a connection; changes are sent when it is back. See [Working offline](#working-offline).
 - **Overview** — live counts of members by unit, type, tier and status.
 - **Export** — download lists as a spreadsheet (.xlsx), or copy them as plain text to share in a chat.
@@ -27,7 +28,7 @@ The app keeps working without an internet connection.
 
 - **Reading:** pages you have opened are saved on your device and shown again when there is no connection.
 - **Changing:** follow-up entries, caller assignments, responsibilities, the agenda and a person's details can be changed offline. They wait on the device and are sent, in order, when the connection is back.
-- **Needs a connection:** logging in, logins and passwords, adding or deleting people, creating, starting, ending or deleting programs, changing the schedule or the term, submitting a report and adding photos. A report you are writing is kept on the device until it is submitted.
+- **Needs a connection:** logging in, logins and passwords, adding or deleting people, creating, starting, ending or deleting programs, changing the schedule or the term, submitting a report, adding photos and saving posters. A report you are writing, or a change to a poster you had open, is kept on the device until it can be saved.
 
 When two people change the same thing, these rules decide the result:
 
@@ -49,6 +50,7 @@ An **admin** can do everything, including giving others a login. For everyone el
 | People | No access, view, or edit |
 | Programs | No access, view all, or edit all |
 | Some programs | Without "edit all", tick the programs they can edit. They can see those even without "view all" |
+| Posters | Anyone who can edit a program can make posters. For others, tick "Can make posters" |
 
 Good to know:
 
@@ -59,6 +61,19 @@ Good to know:
 - A change in access counts straight away, even if the person has the app open.
 
 The rules live in `ACCESS` in `src/worker.js`. The server checks every request; the screens only hide what it would refuse.
+
+## Posters
+
+- **Templates:** rally, convention, guest line-up, speaker spotlight, Fajr gathering, camp, meet, study or book talk, screening, new leaders, clean, and wishes (with versions for condolences and days to remember).
+- **Editing:** tap anything on the poster to change it, or drag it to move it. Changes save by themselves, and Undo takes them back.
+- **Sizes:** Instagram post, story, square and A4 for print, as JPG or PNG. The layout adjusts to each size.
+- **Photos:** a photo whose background is already removed (PNG) keeps its see-through parts.
+- **Logos:** added once, then available to everyone who makes posters.
+- **Two people editing one poster:** whoever saves second gets their version saved as a copy, so neither is lost.
+
+To add a template, add an entry to `TEMPLATES` in `public/poster-art.js`.
+
+The fonts in `public/fonts/` are free to use and share under the SIL Open Font License. See `public/fonts/LICENSES.txt`.
 
 ## Tech stack
 
@@ -149,7 +164,7 @@ Then add the first person and create the admin login the same way as in "Getting
 | Path | What it holds |
 | --- | --- |
 | `src/` | The API: logins, people, programs, follow-up and responsibilities |
-| `public/` | The screens: one HTML page, one stylesheet, the app script, the offline queue (`offline.js`) and a service worker (`sw.js`) |
+| `public/` | The screens: one HTML page, one stylesheet, the app script, the offline queue (`offline.js`), a service worker (`sw.js`), and the poster maker (`posters.js`, `poster-art.js`, `qr.js`, `fonts/`) |
 | `migrations/` | Database changes, applied in order |
 | `test/` | API tests |
 | `scripts/` | A helper for importing an existing member list |

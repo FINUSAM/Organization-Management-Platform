@@ -104,6 +104,8 @@ const mayPrograms = (user, need) => !!user.is_admin || atLeast(user.programs_acc
 const mayProgram = (user, need, id) => mayPrograms(user, need) || user.program_ids.includes(id);
 const someProgram = (user) => mayPrograms(user, 'read') || user.program_ids.length > 0;
 const editsSome = (user) => mayPrograms(user, 'write') || user.program_ids.length > 0;
+// Whoever may change a program can make posters; anyone else needs it ticked.
+const makesPosters = (user) => !!user.posters || editsSome(user);
 
 const refuse = (need) => fail(403, need === 'write' ? 'You do not have access to change this.' : 'You do not have access to this.');
 const needProgram = (user, need, id) => mayProgram(user, need, id) || refuse(need);
@@ -113,7 +115,7 @@ const PICKED = (person) => `(SELECT json_group_array(x.program_id) FROM program_
 const withPicked = (row) => ({ ...row, program_ids: JSON.parse(row.program_ids) });
 
 // Sent with every answer, so an open app notices when what its user may do has changed.
-const accessTag = (u) => (u.is_admin ? 'admin' : [u.people_access, u.programs_access, ...u.program_ids].join(' '));
+const accessTag = (u) => (u.is_admin ? 'admin' : [u.people_access, u.programs_access, ...u.program_ids, ...(u.posters ? ['posters'] : [])].join(' '));
 
 // What a route can ask for. One about a program has the program's id first in its path.
 const ACCESS = {
@@ -125,6 +127,7 @@ const ACCESS = {
   'people.write': (user) => mayPeople(user, 'write') || refuse('write'),
   'programs.read': (user) => someProgram(user) || refuse('read'),
   'programs.write': (user) => mayPrograms(user, 'write') || refuse('write'),
+  posters: (user) => makesPosters(user) || refuse('read'),
   // For things inside a program, named by their own id: the handler then checks which program it is.
   'some.write': (user) => editsSome(user) || refuse('write'),
   'program.read': (user, ids) => needProgram(user, 'read', ids[0]),
@@ -142,7 +145,7 @@ async function currentUser(req, db) {
   const token = readToken(req);
   if (!token) return null;
   const user = await db.prepare(
-    `SELECT p.id, p.name, p.is_admin, p.people_access, p.programs_access, ${PICKED('p')} FROM sessions s JOIN people p ON p.id = s.person_id
+    `SELECT p.id, p.name, p.is_admin, p.people_access, p.programs_access, p.posters, ${PICKED('p')} FROM sessions s JOIN people p ON p.id = s.person_id
      WHERE s.token_hash = ? AND s.expires_at > ? AND p.can_login = 1`
   ).bind(await sha256(token), now()).first();
   return user && withPicked(user);
@@ -252,7 +255,7 @@ route('GET', '/my-calls', 'user', async ({ db, user }) => {
 // register is for those who may see People, and who can do what is for admins.
 const NAME_COLUMNS = 'id, name, unit, type, tier, available_until, status, can_login';
 const DETAIL_COLUMNS = `${NAME_COLUMNS}, phone, blood_group, to_be_member, location, notes`;
-const personColumns = (user) => (user.is_admin ? `${DETAIL_COLUMNS}, is_admin, last_login_at, people_access, programs_access, ${PICKED('people')}`
+const personColumns = (user) => (user.is_admin ? `${DETAIL_COLUMNS}, is_admin, last_login_at, people_access, programs_access, posters, ${PICKED('people')}`
   : mayPeople(user, 'read') ? DETAIL_COLUMNS : editsSome(user) ? `${NAME_COLUMNS}, phone` : NAME_COLUMNS);
 const personFor = (user) => (user.is_admin ? withPicked : (row) => row);
 const readBack = async (db, user, id) => personFor(user)(await db.prepare(`SELECT ${personColumns(user)} FROM people WHERE id = ?`).bind(id).first());
@@ -310,7 +313,7 @@ route('PUT', '/people/:id/access', 'admin', async ({ db, user, body, ids }) => {
   const canLogin = body.can_login ? 1 : 0;
   const isAdmin = canLogin && body.is_admin ? 1 : 0;
   if (id === user.id && !(canLogin && isAdmin)) fail(400, 'You cannot remove your own access. Ask another admin.');
-  const person = await db.prepare('SELECT phone, password_hash, people_access, programs_access FROM people WHERE id = ?').bind(id).first() || fail(404, 'That person is no longer in the register.');
+  const person = await db.prepare('SELECT phone, password_hash, people_access, programs_access, posters FROM people WHERE id = ?').bind(id).first() || fail(404, 'That person is no longer in the register.');
   if (canLogin) {
     if (!person.phone) fail(400, 'Add a phone number first. It is what they log in with.');
     const other = await db.prepare('SELECT name FROM people WHERE phone = ? AND can_login = 1 AND id <> ?').bind(person.phone, id).first();
@@ -321,9 +324,10 @@ route('PUT', '/people/:id/access', 'admin', async ({ db, user, body, ids }) => {
   // An admin needs no levels of their own; if they stop being one, they start again from none.
   const level = (key, label) => (!canLogin || isAdmin ? 'none' : oneOf(body[key], LEVELS, label) || person[key]);
   const [peopleAccess, programsAccess] = [level('people_access', 'Access to people'), level('programs_access', 'Access to programs')];
+  const posters = !canLogin || isAdmin ? 0 : 'posters' in body ? (body.posters ? 1 : 0) : person.posters;
   const changes = [
-    db.prepare('UPDATE people SET can_login = ?, is_admin = ?, password_hash = COALESCE(?, password_hash), people_access = ?, programs_access = ? WHERE id = ?')
-      .bind(canLogin, isAdmin, hash, peopleAccess, programsAccess, id),
+    db.prepare('UPDATE people SET can_login = ?, is_admin = ?, password_hash = COALESCE(?, password_hash), people_access = ?, programs_access = ?, posters = ? WHERE id = ?')
+      .bind(canLogin, isAdmin, hash, peopleAccess, programsAccess, posters, id),
   ];
   // Picking programs only means something for someone who may not change all of them.
   const none = !canLogin || isAdmin || programsAccess === 'write';
@@ -525,6 +529,89 @@ for (const size of ['full', 'thumb']) route('GET', `/photos/:id/${size}`, 'progr
   return new Response(Uint8Array.fromBase64(photo.data), { headers: {
     'Content-Type': 'image/jpeg', 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'private, max-age=31536000, immutable', Vary: 'Cookie',
   } });
+});
+
+// ----- posters -----
+// How a poster looks is worked out in the app (public/poster-art.js); here it is only kept.
+
+const POSTER = `p.id, p.name, p.program_id, p.version, p.updated_at, json_extract(p.data, '$.size') AS size, (SELECT name FROM people WHERE id = p.by_id) AS by_name`;
+const findPoster = async (db, id) => {
+  const row = await db.prepare(`SELECT ${POSTER}, p.data FROM posters p WHERE p.id = ?`).bind(id).first() || fail(404, 'That poster no longer exists.');
+  return { ...row, data: JSON.parse(row.data) };
+};
+function readPoster(body) {
+  const data = body.data && typeof body.data === 'object' && !Array.isArray(body.data) ? JSON.stringify(body.data) : fail(400, 'Bad request.');
+  if (data.length > 60000) fail(400, 'There is too much on this poster to save it.');
+  const images = Array.isArray(body.images) ? body.images.filter(Number.isInteger) : [];
+  return [Number.isInteger(body.program_id) ? body.program_id : null, text(body.name) || 'Poster', data, JSON.stringify(images), readJpeg(body.thumb, 200000)];
+}
+// Photos nothing uses any more. One is given a day first, as its poster may not have been saved yet.
+const dropUnused = (db) => db.prepare("DELETE FROM poster_images WHERE kind = 'photo' AND at < ? AND id NOT IN (SELECT i.value FROM posters p, json_each(p.images) i)").bind(stamp(Date.now() - 864e5));
+const kept = (data, type) => new Response(Uint8Array.fromBase64(data), { headers: { 'Content-Type': type, 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'private, max-age=31536000, immutable', Vary: 'Cookie' } });
+
+route('GET', '/posters', 'posters', async ({ db }) => {
+  const [posters, programs, logos] = await db.batch([
+    db.prepare(`SELECT ${POSTER} FROM posters p ORDER BY p.updated_at DESC, p.id DESC`),
+    db.prepare('SELECT id, name, date, alt_date, planned, ended_at, dropped_at FROM programs ORDER BY date IS NULL, date DESC, id DESC'),
+    db.prepare("SELECT id, name FROM poster_images WHERE kind = 'logo' ORDER BY id"),
+  ]);
+  return json({ posters: posters.results, programs: programs.results, logos: logos.results });
+});
+
+// What a program can fill in on a poster.
+route('GET', '/posters/program/:id', 'posters', async ({ db, ids }) => {
+  const g = await findProgram(db, ids[0]);
+  return json({ id: g.id, name: g.name, date: g.date, agenda: (await agenda(db, g.id)).map(({ start_time, title, lead }) => ({ start_time, title, lead })) });
+});
+
+route('GET', '/posters/:id', 'posters', async ({ db, ids }) => json(await findPoster(db, ids[0])));
+
+// The small picture for the list. The app asks for it with the poster's version, so it may be kept.
+route('GET', '/posters/:id/thumb', 'posters', async ({ db, ids }) => {
+  const row = await db.prepare('SELECT thumb FROM posters WHERE id = ?').bind(ids[0]).first() || fail(404, 'That poster no longer exists.');
+  return kept(row.thumb, 'image/jpeg');
+});
+
+route('POST', '/posters', 'posters', async ({ db, user, body }) => {
+  const { id } = await db.prepare('INSERT INTO posters (program_id, name, data, images, thumb, by_id, updated_at) VALUES ((SELECT id FROM programs WHERE id = ?), ?, ?, ?, ?, ?, ?) RETURNING id')
+    .bind(...readPoster(body), user.id, stamp(Date.now())).first();
+  return json(await findPoster(db, id), 201);
+});
+
+route('PUT', '/posters/:id', 'posters', async ({ db, user, body, ids }) => {
+  const [saved] = await db.batch([
+    db.prepare('UPDATE posters SET program_id = (SELECT id FROM programs WHERE id = ?), name = ?, data = ?, images = ?, thumb = ?, by_id = ?, updated_at = ?, version = version + 1 WHERE id = ? AND version = ? RETURNING id')
+      .bind(...readPoster(body), user.id, stamp(Date.now()), ids[0], Number(body.version) || 0),
+    dropUnused(db),
+  ]);
+  const now = await findPoster(db, ids[0]);
+  if (!saved.results.length) fail(409, `${now.by_name || 'Someone'} changed this poster meanwhile.`);
+  return json(now);
+});
+
+route('DELETE', '/posters/:id', 'posters', async ({ db, ids }) => {
+  await db.batch([db.prepare('DELETE FROM posters WHERE id = ?').bind(ids[0]), dropUnused(db)]);
+  return json({ ok: true });
+});
+
+route('POST', '/poster-images', 'posters', async ({ db, user, body }) => {
+  const key = /^[0-9a-f-]{36}$/.exec(body.key || '')?.[0] || fail(400, 'Bad request.'), png = typeof body.data === 'string' && body.data.startsWith('iVBORw0KGgo');
+  if (png) { try { Uint8Array.fromBase64(body.data); } catch { fail(400, 'That picture could not be used.'); } if (body.data.length > 1500000) fail(400, 'That picture is too large.'); }
+  const data = png ? body.data : readJpeg(body.data, 1500000);
+  const row = await db.prepare('INSERT INTO poster_images (key, kind, name, type, data, by_id, at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (key) DO UPDATE SET key = excluded.key RETURNING id, name')
+    .bind(key, body.kind === 'logo' ? 'logo' : 'photo', text(body.name, 80), png ? 'image/png' : 'image/jpeg', data, user.id, stamp(Date.now())).first();
+  return json(row, 201);
+});
+
+route('GET', '/poster-images/:id', 'posters', async ({ db, ids }) => {
+  const row = await db.prepare('SELECT type, data FROM poster_images WHERE id = ?').bind(ids[0]).first() || fail(404, 'That picture no longer exists.');
+  return kept(row.data, row.type);
+});
+
+// Only logos are deleted by hand. Posters that use it show the organization's name instead.
+route('DELETE', '/poster-images/:id', 'posters', async ({ db, ids }) => {
+  await db.prepare("DELETE FROM poster_images WHERE id = ? AND kind = 'logo'").bind(ids[0]).run();
+  return json({ ok: true });
 });
 
 // ----- responsibilities -----
