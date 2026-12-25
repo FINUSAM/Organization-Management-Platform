@@ -126,27 +126,38 @@ const pickTemplate = (title, note, now) => K.dialog(`${K.dialogHead(title, note)
   drawSamples(d);
 }, 'large');
 
-const pickProgram = (programs) => K.dialog(`${K.dialogHead('Fill it in from a program?', 'Its name, date, time and guests are put on the poster. You can change them.')}
-  <div class="menu"><button data-program="0"><span class="grow">No program, start with example words</span>${K.icon('next')}</button>${[...programs].sort((a, b) => K.STAGE_ORDER[K.stageOf(a)] - K.STAGE_ORDER[K.stageOf(b)]).map((g) =>
-    `<button data-program="${g.id}"><span class="grow">${K.esc(g.name)}</span><span class="muted">${K.dates(g)}</span>${K.icon('next')}</button>`).join('')}</div>`, (d, close) => {
+const pickProgram = (programs, note) => K.dialog(`${K.dialogHead('Which program is it for?', note)}
+  <div class="menu">${[...programs].sort((a, b) => K.STAGE_ORDER[K.stageOf(a)] - K.STAGE_ORDER[K.stageOf(b)]).map((g) =>
+    `<button data-program="${g.id}"><span class="grow">${K.esc(g.name)}</span><span class="muted">${K.dates(g)}</span>${K.icon('next')}</button>`).join('')}<button data-program="0"><span class="grow">Not for a program</span>${K.icon('next')}</button></div>`, (d, close) => {
   d.querySelector('.menu').onclick = (e) => { const b = e.target.closest('[data-program]'); if (b) close({ id: Number(b.dataset.program) }); };
 });
 
 // ---------- the list ----------
 
-export async function list(kit, _, current) {
+const card = (p) => `<a href="#/poster/${p.id}"><img src="/api/posters/${p.id}/thumb?v=${p.version}" loading="lazy" alt=""><b>${K.esc(p.name)}</b><small>${K.esc(p.by_name || '')}</small></a>`;
+
+// Every poster, under the program it is for; or with an id, that program's own page of them.
+export async function list(kit, id, current) {
   K = kit;
   await flush();
   const { posters, programs } = await K.api('GET', '/posters');
   if (!current()) return;
-  const nameOf = (id) => programs.find((g) => g.id === id)?.name;
-  K.frame('posters', `<div class="head"><h1>Posters</h1><button class="btn primary" id="new">New poster</button></div>
-    ${posters.length ? `<div class="posters">${posters.map((p) => `<a href="#/poster/${p.id}"><img src="/api/posters/${p.id}/thumb?v=${p.version}" class="${K.esc(p.size)}" loading="lazy" alt=""><b>${K.esc(p.name)}</b><small>${K.esc([p.program_id && nameOf(p.program_id) !== p.name && nameOf(p.program_id), p.by_name].filter(Boolean).join(' · '))}</small></a>`).join('')}</div>`
-    : '<p class="empty">No posters yet. Choose a template, change the words, colors and photos, then share it.</p>'}`);
+  const one = programs.find((g) => g.id === id), add = '<button class="btn primary" id="new">New poster</button>';
+  if (one) {
+    const own = posters.filter((p) => p.program_id === id);
+    K.frame(K.can.program(id) ? 'programs' : 'posters', `${K.can.program(id) ? K.programHead(one, 'posters', add) : `<a class="back" href="#/posters">${K.icon('back')}Posters</a><div class="head"><h1>${K.esc(one.name)}</h1>${add}</div>`}
+      ${own.length ? `<div class="posters">${own.map(card).join('')}</div>` : '<p class="empty">No posters for this program yet. A new one starts with its name, date, time and guests filled in.</p>'}`);
+  } else {
+    // The program with the newest poster comes first.
+    const groups = [...new Set(posters.map((p) => p.program_id))].map((g) => [programs.find((x) => x.id === g), posters.filter((p) => p.program_id === g)]);
+    K.frame('posters', `<div class="head"><h1>Posters</h1>${add}</div>
+      ${groups.map(([g, own]) => `<section><h3>${g ? `<a href="#/posters/${g.id}">${K.esc(g.name)}</a> <span class="muted">${K.dates(g)}</span>` : 'Not for a program'}</h3><div class="posters">${own.map(card).join('')}</div></section>`).join('')
+      || '<p class="empty">No posters yet. Choose a template, change the words, colors and photos, then share it.</p>'}`);
+  }
   const make = async (program) => {
     const chosen = await pickTemplate('Choose a template', 'You can change everything on it, and switch template later.');
     if (!chosen) return;
-    const from = program || (programs.length ? (await pickProgram(programs))?.id : 0);
+    const from = program || (programs.length ? (await pickProgram(programs, 'Its name, date, time and guests are put on the poster. You can change them.'))?.id : 0);
     if (from === undefined) return;
     try {
       const p = clean(starter(...chosen.split(':')));
@@ -156,10 +167,7 @@ export async function list(kit, _, current) {
       K.visitHash(`#/poster/${id}`);
     } catch (e) { K.toast(e.message); }
   };
-  K.$('#new').onclick = () => make();
-  // Sent here from a program: straight on to the templates.
-  const sent = K.recall('poster-for', 60000);
-  if (sent && !document.querySelector('dialog[open]')) { K.remember('poster-for', null); make(sent.program); }
+  K.$('#new').onclick = () => make(one?.id);
 }
 
 // ---------- the editor ----------
@@ -174,11 +182,12 @@ export async function editor(kit, id, current) {
   const { $, $$, esc, icon } = K, [saved, all] = await Promise.all([K.api('GET', `/posters/${id}`), K.api('GET', '/posters')]);
   if (!current()) return;
   const DRAFT = `poster:${id}`, draft = K.recall(DRAFT, KEEP_DRAFT);
-  let p = clean(draft?.data || saved.data), name = draft?.name || saved.name, program = saved.program_id, version = draft?.version || saved.version, logos = all.logos;
+  let p = clean(draft?.data || saved.data), name = draft?.name || saved.name, program = draft && 'program' in draft ? draft.program : saved.program_id, version = draft?.version || saved.version, logos = all.logos;
   let tab = K.recall('poster-tab')?.tab || 'text', sel = null, hits = [], images = {}, styling = null;
   const past = [], kept = new Set(usedImages(p)); // photos taken off stay on the server while this is open, so Undo can bring them back
 
-  K.frame('posters', `<div class="editor"><div class="stage"><div class="head"><a class="back" href="#/posters">${icon('back')}Posters</a>
+  const home = () => (program && K.can.program(program) ? `#/posters/${program}` : '#/posters'), forName = () => all.programs.find((g) => g.id === program)?.name;
+  K.frame(program && K.can.program(program) ? 'programs' : 'posters', `<div class="editor"><div class="stage"><div class="head"><a class="back" id="home" href="${home()}">${icon('back')}Posters</a>
       <button class="btn square" id="undo" aria-label="Undo" disabled>${icon('undo')}</button><button class="btn square" id="more" aria-label="More">${icon('more')}</button><button class="btn primary" id="get">Download</button></div>
       <div class="canvas"><div id="board" tabindex="0" role="img" aria-label="The poster. Tap something on it to change it, drag it to move it."><canvas></canvas><div id="sel" hidden></div></div></div>
       <p class="small muted status"><span id="name"></span><span id="saved" role="status"></span></p></div>
@@ -220,7 +229,7 @@ export async function editor(kit, id, current) {
 
   // ----- changing and saving -----
   const status = (t) => { if (board.isConnected) $('#saved').textContent = t; };
-  const title = () => { $('#name').textContent = name; };
+  const title = () => { $('#name').textContent = [name, forName() !== name && forName()].filter(Boolean).join(' · '); $('#home').href = home(); };
   let last = { key: null, at: 0 }, timer, saving = null;
   // key groups quick changes of the same thing (typing, sliding), so Undo takes them back together.
   function change(fn, key = null) {
@@ -232,7 +241,7 @@ export async function editor(kit, id, current) {
   }
   function touched() {
     draw();
-    K.remember(DRAFT, { data: p, name, version });
+    K.remember(DRAFT, { data: p, name, program, version });
     status('Saving…');
     clearTimeout(timer); timer = setTimeout(save, 1200);
     waiting = save;
@@ -257,7 +266,7 @@ export async function editor(kit, id, current) {
         }
         version = now.version;
         K.keep(`/posters/${id}`, now);
-        if (JSON.stringify([p, name, program]) === sent) { K.remember(DRAFT, null); status('Saved'); } else K.remember(DRAFT, { data: p, name, version });
+        if (JSON.stringify([p, name, program]) === sent) { K.remember(DRAFT, null); status('Saved'); } else K.remember(DRAFT, { data: p, name, program, version });
       } catch (e) { status(navigator.onLine && e.status ? e.message : 'Kept on this device. It is saved when you are online and open it again.'); }
     });
   }
@@ -430,17 +439,18 @@ export async function editor(kit, id, current) {
 
   // ----- the menu, and getting it out -----
   $('#more').onclick = async () => {
-    const todo = await K.dialog(`${K.dialogHead(name)}<div class="menu"><button data-do="name"><span class="grow">Rename</span>${icon('next')}</button><button data-do="fill"><span class="grow">Fill in from a program</span>${icon('next')}</button><button data-do="copy"><span class="grow">Make a copy</span>${icon('next')}</button><button data-do="delete"><span class="grow">Delete poster</span>${icon('next')}</button></div>`,
+    const todo = await K.dialog(`${K.dialogHead(name)}<div class="menu"><button data-do="name"><span class="grow">Rename</span>${icon('next')}</button><button data-do="program"><span class="grow">Program</span><span class="muted">${esc(forName() || 'None')}</span>${icon('next')}</button><button data-do="copy"><span class="grow">Make a copy</span>${icon('next')}</button><button data-do="delete"><span class="grow">Delete poster</span>${icon('next')}</button></div>`,
       (d, close) => { d.querySelector('.menu').onclick = (e) => { const b = e.target.closest('[data-do]'); if (b) close(b.dataset.do); }; });
     try {
       if (todo === 'name') {
         const to = await K.dialog(`${K.dialogHead('Rename')}<form class="grid2"><label class="field wide">Name<input name="name" value="${esc(name)}" maxlength="200" required></label><p class="error wide" role="alert"></p><div class="actions wide"><button class="btn primary">Save</button></div></form>`, (d, close) => K.onSubmit(d.querySelector('form'), async (f) => close(f.name.trim())));
         if (to) { name = to; title(); touched(); }
-      } else if (todo === 'fill') {
+      } else if (todo === 'program') {
         const g = await pickProgram(all.programs);
-        if (!g?.id) return;
-        const info = await K.api('GET', `/posters/program/${g.id}`);
-        program = g.id;
+        if (!g) return;
+        program = g.id || null; title(); touched();
+        if (!program || !(await K.dialog(`<h2>Put its details on the poster?</h2><p>The title, date, time and guests are replaced with those of ${esc(forName())}.</p><div class="actions"><button class="btn" data-close>Keep my words</button><button class="btn primary" data-yes>Put them on</button></div>`, (d, close) => { d.querySelector('[data-yes]').onclick = () => close(true); }))) return;
+        const info = await K.api('GET', `/posters/program/${program}`);
         redo((q) => { const had = q.guests, line = { kicker: q.text.kicker, subtitle: q.text.subtitle }; fill(q, info); Object.assign(q.text, line); q.guests = q.guests.map((x) => had.find((h) => h.name === x.name) || x); });
       } else if (todo === 'copy') {
         await flush(); await saving;
@@ -449,7 +459,7 @@ export async function editor(kit, id, current) {
       } else if (todo === 'delete' && await K.confirmDialog(`Delete ${name}?`, 'The poster is removed for everyone. This cannot be undone.', 'Delete poster')) {
         clearTimeout(timer); waiting = null; await saving;
         await K.api('DELETE', `/posters/${id}`);
-        K.remember(DRAFT, null); K.toast('Poster deleted'); K.visitHash('#/posters');
+        K.remember(DRAFT, null); K.toast('Poster deleted'); K.visitHash(home());
       }
     } catch (e) { K.toast(e.message); }
   };

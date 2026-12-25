@@ -17,7 +17,7 @@ It is built for phones first, with a larger layout on desktop, and runs on Cloud
 - **Responsibilities** — put people in charge of things in a program, such as convenor, food, delegation or media. Add more to the list at any time, and set aside the ones a program does not need.
 - **Agenda** — list what happens in a program, in order, with the time and who does it.
 - **Report and photos** — end a program when it is over, then submit its report and add photos.
-- **Posters** — make a poster from one of 12 templates, filled in from a program if you like. Change the words, colors, fonts, photos, background, logos and size, then download or share it. See [Posters](#posters).
+- **Posters** — make a poster from one of 12 templates, for a program (its name, date, time and guests are filled in) or on its own. Change the words, colors, fonts, photos, background, logos and size, then download or share it. See [Posters](#posters).
 - **Works offline** — keep working without a connection; changes are sent when it is back. See [Working offline](#working-offline).
 - **Overview** — live counts of members by unit, type, tier and status.
 - **Export** — download lists as a spreadsheet (.xlsx), or copy them as plain text to share in a chat.

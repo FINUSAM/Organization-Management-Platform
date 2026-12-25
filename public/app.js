@@ -554,7 +554,7 @@ function wireTools(f, defs, changed) {
 const screens = { programs: programsScreen, schedule: scheduleScreen, calendar: calendarScreen, program: programScreen, team: teamScreen, agenda: agendaScreen, report: reportScreen, calls: callsScreen, people: peopleScreen, logins: loginsScreen, overview: overviewScreen,
   // Making posters needs a good deal of code, so it is only loaded by whoever opens it.
   posters: async (...a) => (await import('./posters.js')).list(kit, ...a), poster: async (...a) => (await import('./posters.js')).editor(kit, ...a) };
-const kit = { $, $$, esc, icon, api, frame: (...a) => frame(...a), dialog, dialogHead, confirmDialog, toast, onSubmit, visitHash: (to) => visitHash(to), remember, recall, dates, stageOf, STAGE_ORDER, keep: offline.save };
+const kit = { $, $$, esc, icon, api, frame: (...a) => frame(...a), dialog, dialogHead, confirmDialog, toast, onSubmit, visitHash: (to) => visitHash(to), remember, recall, dates, stageOf, STAGE_ORDER, keep: offline.save, can, programHead: (...a) => programHead(...a) };
 let visit = 0, shown = null, touched = false;
 for (const type of ['pointerdown', 'keydown', 'wheel', 'touchstart']) addEventListener(type, () => { touched = true; }, { capture: true, passive: true });
 const MISSING = Symbol('not saved on this device');
@@ -604,7 +604,7 @@ async function go() {
 
 // Back undoes "going into" something. It never retraces every tab that was looked at: moving between the
 // main screens, or between a program's pages, replaces the current step, and only opening a program adds one.
-const depth = (hash) => (/^#\/(program|team|agenda|report|poster)\//.test(hash) ? 1 : 0);
+const depth = (hash) => (/^#\/poster\//.test(hash) ? 2 : /^#\/(program|team|agenda|report|posters)\/./.test(hash) ? 1 : 0);
 let landing = null;
 function visitHash(to) {
   const from = location.hash;
@@ -1159,7 +1159,7 @@ const programWhen = (g) => `${dates(g)}${stageOf(g) === 'running' ? '' : ` · ${
 // The top of each of a program's pages: its name and date, the page's own button, and the switch between pages.
 const programHead = (program, page, action = '') => `<div><a class="back" href="#/programs">${icon('back')}Programs</a><div class="head"><div><h1>${esc(program.name)}</h1><p class="muted" id="when">${programWhen(program)}</p></div>
       ${action}</div></div>
-    <nav class="switch fit" aria-label="Program">${[['program', 'Follow-up'], ['team', 'Responsibilities'], ['agenda', 'Agenda'], ['report', 'Report']].map(([k, label]) => `<a href="#/${k}/${program.id}"${k === page ? ' aria-current="page"' : ''}>${label}</a>`).join('')}</nav>`;
+    <nav class="switch fit" aria-label="Program">${[['program', 'Follow-up'], ['team', 'Responsibilities'], ['agenda', 'Agenda'], ['report', 'Report'], ...(can.posters() ? [['posters', 'Posters']] : [])].map(([k, label]) => `<a href="#/${k}/${program.id}"${k === page ? ' aria-current="page"' : ''}>${label}</a>`).join('')}</nav>`;
 
 async function programScreen(id, current) {
   const [program] = await Promise.all([api('GET', `/programs/${id}`), loadPeople()]);
@@ -1316,10 +1316,9 @@ async function programScreen(id, current) {
   };
   if ($('#status')) $('#status').onclick = (e) => { const b = e.target.closest('[data-stage]'); if (b) moveTo(b.dataset.stage); };
   $('#more').onclick = async () => {
-    const todo = await dialog(`${dialogHead(program.name)}<div class="menu">${edits ? `<button data-do="edit"><span class="grow">Edit name or date</span>${icon('next')}</button>` : ''}${Object.entries(!edits ? {} : { planned: { running: 'Start program' }, running: { ended: 'End program', planned: 'Move back to planned' }, dropped: { planned: 'Put back in the plan' }, ended: { running: 'Open again' } }[stageOf(program)]).map(([to, label]) => `<button data-do="${to}"><span class="grow">${label}</span>${icon('next')}</button>`).join('')}${can.posters() ? `<button data-do="poster"><span class="grow">Make a poster</span>${icon('next')}</button>` : ''}<button data-do="export"><span class="grow">Download Excel</span><span class="muted">${plural(visible().length)}</span></button></div>`,
+    const todo = await dialog(`${dialogHead(program.name)}<div class="menu">${edits ? `<button data-do="edit"><span class="grow">Edit name or date</span>${icon('next')}</button>` : ''}${Object.entries(!edits ? {} : { planned: { running: 'Start program' }, running: { ended: 'End program', planned: 'Move back to planned' }, dropped: { planned: 'Put back in the plan' }, ended: { running: 'Open again' } }[stageOf(program)]).map(([to, label]) => `<button data-do="${to}"><span class="grow">${label}</span>${icon('next')}</button>`).join('')}<button data-do="export"><span class="grow">Download Excel</span><span class="muted">${plural(visible().length)}</span></button></div>`,
       (d, close) => { $$('[data-do]', d).forEach((b) => { b.onclick = () => close(b.dataset.do); }); });
     if (todo === 'export') exportExcel();
-    if (todo === 'poster') { remember('poster-for', { program: id }); visitHash('#/posters'); }
     if (todo in STAGE) moveTo(todo);
     if (todo === 'edit') { const r = await programForm(program); if (r) r.deleted ? visitHash('#/programs') : go(); }
   };
