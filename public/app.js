@@ -620,10 +620,22 @@ function frame(current, html) {
   drawSync();
 }
 
+// The X clears it, and is only there when something is typed.
+const searchBox = (cls = '', attrs = '') => `<label class="search${cls}">${icon('search')}<input type="search" placeholder="Search name or phone" aria-label="Search name or phone"${attrs}><button class="clear" type="button" aria-label="Clear search">${icon('close')}</button></label>`;
+// Clearing leaves the keyboard as it was: closed if it was closed, open if they were typing.
+document.addEventListener('mousedown', (e) => { if (e.target.closest?.('.search .clear')) e.preventDefault(); });
+document.addEventListener('click', (e) => {
+  const b = e.target.closest?.('.search .clear'); if (!b) return;
+  e.preventDefault();
+  const input = b.parentElement.querySelector('input');
+  input.value = '';
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+});
+
 // Search box, filters (folded away on phones) and an optional row of status chips.
 // Every filter takes any number of choices and is kept as a Set; an empty Set shows everything.
 // defs maps a filter's key to [name, plural, () => [[value, label], ...]].
-const tools = (defs, chips = '') => `<div class="tools"><div class="searchline"><label class="search">${icon('search')}<input type="search" placeholder="Search name or phone" aria-label="Search name or phone" data-f="q"></label>
+const tools = (defs, chips = '') => `<div class="tools"><div class="searchline">${searchBox('', ' data-f="q"')}
     <button class="btn toggle" type="button" aria-expanded="false" data-toggle>${icon('filter')}<span>Filter</span><span class="count" hidden></span></button></div>
     <div class="filters">${Object.keys(defs).map((k) => `<button class="btn pickf" type="button" data-pick="${k}" aria-haspopup="dialog"></button>`).join('')}<button class="link" type="button" data-reset hidden>Clear filters</button></div>${chips}</div>`;
 const commonFilters = () => ({
@@ -1255,7 +1267,7 @@ async function programForm(p, start = {}) {
 
 // A searchable list of people; resolves to a person id, or null for "Nobody".
 function pickPerson({ title, note, list, nobody }) {
-  return dialog(`${dialogHead(title, note)}<label class="search">${icon('search')}<input type="search" placeholder="Search name or phone" aria-label="Search name or phone"></label><div class="pick"></div>`, (d, close) => {
+  return dialog(`${dialogHead(title, note)}${searchBox()}<div class="pick"></div>`, (d, close) => {
     const draw = () => {
       const q = $('input', d).value;
       $('.pick', d).innerHTML = (nobody && !q ? `<button data-id="none"><span class="grow muted">${nobody}</span></button>` : '') + list.filter((p) => matches(p, q)).map((p) =>
@@ -2138,7 +2150,7 @@ async function teamScreen(id, current) {
   const sheet = (r) => dialog(`${dialogHead(r.name, team.name)}
     ${may ? `<div class="answers"><button class="btn" data-task aria-label="Add a task for ${esc(r.name)}">${icon('plus')}<span>Add a task</span></button><button class="btn" data-skip aria-label="${esc(r.name)} is not needed for this program">Not needed</button></div>` : ''}
     <section><h3 id="incharge"></h3><div id="in"></div></section>
-    ${may ? `<section><h3>Add people</h3><label class="search">${icon('search')}<input type="search" placeholder="Search name or phone" aria-label="Search name or phone"></label><div class="pick" id="out"></div></section>` : ''}`, (d, close) => {
+    ${may ? `<section><h3>Add people</h3>${searchBox()}<div class="pick" id="out"></div></section>` : ''}`, (d, close) => {
     const input = $('input', d);
     const paint = () => {
       const who = holders(r.id), has = new Set(who.map((p) => p.id));
@@ -2370,7 +2382,7 @@ function groupDialog(g) {
   return dialog(`${dialogHead(g ? g.name : 'New group', 'Someone can be in more than one group.')}<form class="grid2">
     <label class="field${names ? '' : ' wide'}">Name<input name="name" value="${esc(g?.name)}" maxlength="60" placeholder="Such as Samithi" required></label>
     ${names ? `<label class="field">People from<select name="unit">${options(units(), undefined, 'The whole area')}</select></label>` : ''}
-    <label class="search wide">${icon('search')}<input type="search" placeholder="Search name or phone" aria-label="Search name or phone"></label>
+    ${searchBox(' wide')}
     <div class="pick wide members" role="group" aria-label="Who is in it"></div>
     <p class="error wide" role="alert"></p><div class="actions wide">${g ? '<button class="btn danger" type="button" data-delete>Delete</button>' : ''}<button class="btn primary"></button></div></form>`, (d, close) => {
     const form = $('form', d), q = $('[type=search]', d), save = $('.primary', d);

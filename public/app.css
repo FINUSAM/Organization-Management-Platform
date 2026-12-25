@@ -75,7 +75,8 @@ textarea { min-height: 5.5rem; resize: vertical; }
 .searchline { display: flex; gap: .5rem; }
 .search { flex: 1; position: relative; }
 .search .icon { position: absolute; left: .85rem; top: .8rem; color: var(--muted); pointer-events: none; }
-.search input { background: var(--soft) !important; border-color: transparent !important; padding-left: 2.8rem !important; }
+.search input { background: var(--soft) !important; border-color: transparent !important; padding-left: 2.8rem !important; padding-right: 3rem !important; }
+.search input::-webkit-search-cancel-button { display: none; } .search .clear { position: absolute; right: 0; top: 0; bottom: 0; width: 3rem; display: grid; place-items: center; border: 0; background: none; padding: 0; } .search .clear .icon { position: static; width: 1.15rem; height: 1.15rem; } .search input:placeholder-shown ~ .clear { display: none; }
 .filters { display: none; grid-template-columns: 1fr 1fr; gap: .5rem; }
 .filters.open { display: grid; }
 .filters .link { grid-column: 1 / -1; justify-self: start; }
