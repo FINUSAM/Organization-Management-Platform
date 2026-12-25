@@ -86,6 +86,44 @@ function readProgram(body) {
   return { name: text(body.name) || fail(400, 'Enter a program name.'), date };
 }
 
+// ---------- access ----------
+// Read on every request, so a change to someone's access counts from their next tap.
+
+const LEVELS = ['none', 'read', 'write'];
+const atLeast = (have, need) => LEVELS.indexOf(have) >= LEVELS.indexOf(need);
+const mayPeople = (user, need) => !!user.is_admin || atLeast(user.people_access, need);
+// All programs, or one. Being allowed to change a program always includes seeing it.
+const mayPrograms = (user, need) => !!user.is_admin || atLeast(user.programs_access, need);
+const mayProgram = (user, need, id) => mayPrograms(user, need) || user.program_ids.includes(id);
+const someProgram = (user) => mayPrograms(user, 'read') || user.program_ids.length > 0;
+const editsSome = (user) => mayPrograms(user, 'write') || user.program_ids.length > 0;
+
+const refuse = (need) => fail(403, need === 'write' ? 'You do not have access to change this.' : 'You do not have access to this.');
+const needProgram = (user, need, id) => mayProgram(user, need, id) || refuse(need);
+
+// The programs picked for someone, as a list on their row.
+const PICKED = (person) => `(SELECT json_group_array(x.program_id) FROM program_editors x WHERE x.person_id = ${person}.id) AS program_ids`;
+const withPicked = (row) => ({ ...row, program_ids: JSON.parse(row.program_ids) });
+
+// Sent with every answer, so an open app notices when what its user may do has changed.
+const accessTag = (u) => (u.is_admin ? 'admin' : [u.people_access, u.programs_access, ...u.program_ids].join(' '));
+
+// What a route can ask for. One about a program has the program's id first in its path.
+const ACCESS = {
+  public: () => true,
+  user: () => true,
+  admin: (user) => !!user.is_admin || fail(403, 'Only admins can do this.'),
+  names: (user) => mayPeople(user, 'read') || someProgram(user) || refuse('read'),
+  'people.read': (user) => mayPeople(user, 'read') || refuse('read'),
+  'people.write': (user) => mayPeople(user, 'write') || refuse('write'),
+  'programs.read': (user) => someProgram(user) || refuse('read'),
+  'programs.write': (user) => mayPrograms(user, 'write') || refuse('write'),
+  // For things inside a program, named by their own id: the handler then checks which program it is.
+  'some.write': (user) => editsSome(user) || refuse('write'),
+  'program.read': (user, ids) => needProgram(user, 'read', ids[0]),
+  'program.write': (user, ids) => needProgram(user, 'write', ids[0]),
+};
+
 // ---------- sessions ----------
 
 const cookie = (value, maxAge) =>
@@ -96,10 +134,11 @@ const readToken = (req) => (req.headers.get('Cookie') || '').match(/(?:^|;\s*)se
 async function currentUser(req, db) {
   const token = readToken(req);
   if (!token) return null;
-  return db.prepare(
-    `SELECT p.id, p.name, p.is_admin FROM sessions s JOIN people p ON p.id = s.person_id
+  const user = await db.prepare(
+    `SELECT p.id, p.name, p.is_admin, p.people_access, p.programs_access, ${PICKED('p')} FROM sessions s JOIN people p ON p.id = s.person_id
      WHERE s.token_hash = ? AND s.expires_at > ? AND p.can_login = 1`
   ).bind(await sha256(token), now()).first();
+  return user && withPicked(user);
 }
 
 async function startSession(db, personId) {
@@ -130,7 +169,7 @@ const setupNeeded = async (db) =>
   !(await db.prepare('SELECT 1 AS x FROM people WHERE is_admin = 1 AND can_login = 1 AND password_hash IS NOT NULL LIMIT 1').first());
 
 // ---------- routes ----------
-// access: 'public' needs no login, 'user' any login, 'admin' admins only.
+// access is one of ACCESS above. 'user' is any login: those handlers check for themselves what is theirs.
 
 const routes = [];
 const route = (method, path, access, handler) =>
@@ -202,16 +241,23 @@ route('GET', '/my-calls', 'user', async ({ db, user }) => {
 
 // ----- people -----
 
-const PERSON_COLUMNS = 'id, name, phone, unit, type, blood_group, to_be_member, tier, available_until, status, location, notes, can_login, is_admin, last_login_at';
+// Working on a program needs everyone's name and unit, and their number to call them. The rest of the
+// register is for those who may see People, and who can do what is for admins.
+const NAME_COLUMNS = 'id, name, unit, type, tier, available_until, status, can_login';
+const DETAIL_COLUMNS = `${NAME_COLUMNS}, phone, blood_group, to_be_member, location, notes`;
+const personColumns = (user) => (user.is_admin ? `${DETAIL_COLUMNS}, is_admin, last_login_at, people_access, programs_access, ${PICKED('people')}`
+  : mayPeople(user, 'read') ? DETAIL_COLUMNS : editsSome(user) ? `${NAME_COLUMNS}, phone` : NAME_COLUMNS);
+const personFor = (user) => (user.is_admin ? withPicked : (row) => row);
+const readBack = async (db, user, id) => personFor(user)(await db.prepare(`SELECT ${personColumns(user)} FROM people WHERE id = ?`).bind(id).first());
 
-route('GET', '/people', 'admin', async ({ db }) => {
+route('GET', '/people', 'names', async ({ db, user }) => {
   const [, people, tiers] = await db.batch([
     // Anyone whose time here has run out is away again.
     db.prepare(`UPDATE people SET tier = '${AWAY}', available_until = NULL WHERE tier = '${HERE_FOR_NOW}' AND available_until < ?`).bind(today()),
-    db.prepare(`SELECT ${PERSON_COLUMNS} FROM people ORDER BY name COLLATE NOCASE`),
+    db.prepare(`SELECT ${personColumns(user)} FROM people ORDER BY name COLLATE NOCASE`),
     db.prepare('SELECT * FROM tiers ORDER BY sort_order'),
   ]);
-  return json({ people: people.results, tiers: tiers.results });
+  return json({ people: people.results.map(personFor(user)), tiers: tiers.results });
 });
 
 async function phoneClash(db, phone, id, allowed) {
@@ -220,41 +266,44 @@ async function phoneClash(db, phone, id, allowed) {
   if (other) fail(409, `${other.name} already has this phone number.`);
 }
 
-route('POST', '/people', 'admin', async ({ db, body }) => {
+route('POST', '/people', 'people.write', async ({ db, user, body }) => {
   const p = await readPerson(db, body);
   await phoneClash(db, p.phone, 0, body.allow_duplicate);
   const cols = Object.keys(p);
-  const row = await db.prepare(
-    `INSERT INTO people (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')}) RETURNING ${PERSON_COLUMNS}`
+  const { id } = await db.prepare(
+    `INSERT INTO people (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')}) RETURNING id`
   ).bind(...Object.values(p)).first();
-  return json(row, 201);
+  return json(await readBack(db, user, id), 201);
 });
 
-route('PUT', '/people/:id', 'admin', async ({ db, body, ids }) => {
-  const before = await db.prepare(`SELECT ${PERSON_COLUMNS} FROM people WHERE id = ?`).bind(ids[0]).first() || fail(404, 'That person is no longer in the register.');
+route('PUT', '/people/:id', 'people.write', async ({ db, user, body, ids }) => {
+  const before = await db.prepare(`SELECT ${DETAIL_COLUMNS} FROM people WHERE id = ?`).bind(ids[0]).first() || fail(404, 'That person is no longer in the register.');
   const p = await readPerson(db, body);
   const conflicts = merge(p, before, body._base);
   if (p.tier !== HERE_FOR_NOW) p.available_until = null;
   if (before.can_login && !p.phone) fail(400, 'This person logs in with their phone number, so it cannot be empty.');
+  // The number is what they log in with, so changing it could lock them out.
+  if (before.can_login && !user.is_admin && p.phone !== before.phone) fail(403, 'This person logs in with their phone number, so only an admin can change it.');
   if (p.phone !== before.phone) await phoneClash(db, p.phone, ids[0], body.allow_duplicate && !before.can_login);
-  const row = await db.prepare(
-    `UPDATE people SET ${Object.keys(p).map((c) => `${c} = ?`).join(', ')} WHERE id = ? RETURNING ${PERSON_COLUMNS}`
-  ).bind(...Object.values(p), ids[0]).first();
+  await db.prepare(`UPDATE people SET ${Object.keys(p).map((c) => `${c} = ?`).join(', ')} WHERE id = ?`).bind(...Object.values(p), ids[0]).run();
+  const row = await readBack(db, user, ids[0]);
   return json(conflicts.length ? { ...row, conflicts } : row);
 });
 
-route('DELETE', '/people/:id', 'admin', async ({ db, user, ids }) => {
+route('DELETE', '/people/:id', 'people.write', async ({ db, user, ids }) => {
   if (ids[0] === user.id) fail(400, 'You cannot delete yourself.');
+  if (!user.is_admin && (await db.prepare('SELECT can_login FROM people WHERE id = ?').bind(ids[0]).first())?.can_login) fail(403, 'This person has a login, so only an admin can delete them.');
   await db.prepare('DELETE FROM people WHERE id = ?').bind(ids[0]).run();
   return json({ ok: true });
 });
 
+// Admins only. Leaving a part out keeps it as it is; without a login there is no access to keep.
 route('PUT', '/people/:id/access', 'admin', async ({ db, user, body, ids }) => {
   const id = ids[0];
   const canLogin = body.can_login ? 1 : 0;
   const isAdmin = canLogin && body.is_admin ? 1 : 0;
   if (id === user.id && !(canLogin && isAdmin)) fail(400, 'You cannot remove your own access. Ask another admin.');
-  const person = await db.prepare('SELECT phone, password_hash FROM people WHERE id = ?').bind(id).first() || fail(404, 'That person is no longer in the register.');
+  const person = await db.prepare('SELECT phone, password_hash, people_access, programs_access FROM people WHERE id = ?').bind(id).first() || fail(404, 'That person is no longer in the register.');
   if (canLogin) {
     if (!person.phone) fail(400, 'Add a phone number first. It is what they log in with.');
     const other = await db.prepare('SELECT name FROM people WHERE phone = ? AND can_login = 1 AND id <> ?').bind(person.phone, id).first();
@@ -262,20 +311,33 @@ route('PUT', '/people/:id/access', 'admin', async ({ db, user, body, ids }) => {
     if (!person.password_hash && !body.password) fail(400, 'Set a starting password.');
   }
   const hash = body.password ? await hashPassword(checkPassword(body.password)) : null;
+  // An admin needs no levels of their own; if they stop being one, they start again from none.
+  const level = (key, label) => (!canLogin || isAdmin ? 'none' : oneOf(body[key], LEVELS, label) || person[key]);
+  const [peopleAccess, programsAccess] = [level('people_access', 'Access to people'), level('programs_access', 'Access to programs')];
   const changes = [
-    db.prepare('UPDATE people SET can_login = ?, is_admin = ?, password_hash = COALESCE(?, password_hash) WHERE id = ?').bind(canLogin, isAdmin, hash, id),
+    db.prepare('UPDATE people SET can_login = ?, is_admin = ?, password_hash = COALESCE(?, password_hash), people_access = ?, programs_access = ? WHERE id = ?')
+      .bind(canLogin, isAdmin, hash, peopleAccess, programsAccess, id),
   ];
+  // Picking programs only means something for someone who may not change all of them.
+  const none = !canLogin || isAdmin || programsAccess === 'write';
+  if (none || Array.isArray(body.program_ids)) {
+    changes.push(db.prepare('DELETE FROM program_editors WHERE person_id = ?').bind(id));
+    if (!none) changes.push(db.prepare('INSERT INTO program_editors (person_id, program_id) SELECT ?1, id FROM programs WHERE id IN (SELECT value FROM json_each(?2))')
+      .bind(id, JSON.stringify(body.program_ids.filter(Number.isInteger))));
+  }
   if ((!canLogin || hash) && id !== user.id) changes.push(db.prepare('DELETE FROM sessions WHERE person_id = ?').bind(id));
   await db.batch(changes);
-  return json(await db.prepare(`SELECT ${PERSON_COLUMNS} FROM people WHERE id = ?`).bind(id).first());
+  return json(await readBack(db, user, id));
 });
 
-route('GET', '/people/:id/history', 'admin', async ({ db, ids }) => {
+// Only in the programs the one asking may see.
+route('GET', '/people/:id/history', 'people.read', async ({ db, user, ids }) => {
   const { results } = await db.prepare(
     `SELECT g.id, g.name, g.date, COALESCE(e.status, 'new') AS status, e.follow_up_at, c.name AS caller
-     FROM programs g LEFT JOIN entries e ON e.program_id = g.id AND e.person_id = ?
-     LEFT JOIN people c ON c.id = e.caller_id WHERE g.planned = 0 ORDER BY g.date IS NULL, g.date DESC, g.id DESC`
-  ).bind(ids[0]).all();
+     FROM programs g LEFT JOIN entries e ON e.program_id = g.id AND e.person_id = ?1
+     LEFT JOIN people c ON c.id = e.caller_id WHERE g.planned = 0
+       AND (?2 OR g.id IN (SELECT value FROM json_each(?3))) ORDER BY g.date IS NULL, g.date DESC, g.id DESC`
+  ).bind(ids[0], mayPrograms(user, 'read') ? 1 : 0, JSON.stringify(user.program_ids)).all();
   return json(results);
 });
 
@@ -284,40 +346,40 @@ route('GET', '/people/:id/history', 'admin', async ({ db, ids }) => {
 const findProgram = async (db, id) =>
   await db.prepare('SELECT id, name, date, ended_at, planned FROM programs WHERE id = ?').bind(id).first() || fail(404, 'That program no longer exists.');
 
-route('GET', '/programs', 'admin', async ({ db }) => {
+route('GET', '/programs', 'programs.read', async ({ db, user }) => {
   const [programs, counts] = await db.batch([
     db.prepare(`SELECT g.id, g.name, g.date, g.ended_at, g.planned, EXISTS (SELECT 1 FROM program_reports r WHERE r.program_id = g.id) AS reported,
       (SELECT COUNT(*) FROM program_photos f WHERE f.program_id = g.id) AS photos FROM programs g ORDER BY g.date IS NULL, g.date DESC, g.id DESC`),
     db.prepare('SELECT program_id, status, COUNT(*) AS n, COUNT(caller_id) AS assigned FROM entries GROUP BY program_id, status'),
   ]);
-  return json(programs.results.map((g) => {
+  return json(programs.results.filter((g) => mayProgram(user, 'read', g.id)).map((g) => {
     const mine = counts.results.filter((c) => c.program_id === g.id);
     return { ...g, assigned: mine.reduce((s, c) => s + c.assigned, 0), counts: Object.fromEntries(mine.map((c) => [c.status, c.n])) };
   }));
 });
 
-route('POST', '/programs', 'admin', async ({ db, body }) => {
+route('POST', '/programs', 'programs.write', async ({ db, body }) => {
   const p = readProgram(body);
   return json(await db.prepare('INSERT INTO programs (name, date, planned) VALUES (?, ?, ?) RETURNING id, name, date, ended_at, planned').bind(p.name, p.date, body.planned ? 1 : 0).first(), 201);
 });
 
-route('PUT', '/programs/:id', 'admin', async ({ db, body, ids }) => {
+route('PUT', '/programs/:id', 'program.write', async ({ db, body, ids }) => {
   const p = readProgram(body);
   const row = await db.prepare('UPDATE programs SET name = ?, date = ? WHERE id = ? RETURNING id, name, date, ended_at, planned').bind(p.name, p.date, ids[0]).first();
   return json(row || fail(404, 'That program no longer exists.'));
 });
 
-route('DELETE', '/programs/:id', 'admin', async ({ db, ids }) => {
+route('DELETE', '/programs/:id', 'programs.write', async ({ db, ids }) => {
   await db.prepare('DELETE FROM programs WHERE id = ?').bind(ids[0]).run();
   return json({ ok: true });
 });
 
-route('GET', '/programs/:id', 'admin', async ({ db, ids }) => {
+route('GET', '/programs/:id', 'program.read', async ({ db, ids }) => {
   return json({ ...(await findProgram(db, ids[0])), ...(await snapshot(db, ids[0])) });
 });
 
 // Gives these people a caller; caller_id null unassigns.
-route('PUT', '/programs/:id/entries', 'admin', async ({ db, body, ids }) => {
+route('PUT', '/programs/:id/entries', 'program.write', async ({ db, body, ids }) => {
   const people = Array.isArray(body.person_ids) ? body.person_ids.filter(Number.isInteger) : [];
   if (!people.length) fail(400, 'Choose at least one person.');
   if (!('caller_id' in body)) fail(400, 'Nothing to change.');
@@ -334,13 +396,13 @@ route('PUT', '/programs/:id/entries', 'admin', async ({ db, body, ids }) => {
 
 // ----- the term -----
 
-route('GET', '/term', 'admin', async ({ db }) => {
+route('GET', '/term', 'programs.read', async ({ db }) => {
   const row = await db.prepare("SELECT value FROM settings WHERE key = 'term'").first();
   return json(row ? JSON.parse(row.value) : { start: null, end: null });
 });
 
 // Both dates, or neither to clear it.
-route('PUT', '/term', 'admin', async ({ db, body }) => {
+route('PUT', '/term', 'programs.write', async ({ db, body }) => {
   const [start, end] = [text(body.start), text(body.end)];
   if (!start && !end) { await db.prepare("DELETE FROM settings WHERE key = 'term'").run(); return json({ start: null, end: null }); }
   for (const d of [start, end]) if (!d || !/^\d{4}-\d{2}-\d{2}$/.test(d) || isNaN(Date.parse(d))) fail(400, 'Choose both dates.');
@@ -354,7 +416,7 @@ route('PUT', '/term', 'admin', async ({ db, body }) => {
 const MAX_PHOTOS = 60;
 
 // Callers only see a program while it is running. Moving between stages deletes nothing, and can be undone.
-route('PUT', '/programs/:id/stage', 'admin', async ({ db, body, ids }) => {
+route('PUT', '/programs/:id/stage', 'program.write', async ({ db, body, ids }) => {
   const stage = oneOf(body.stage, ['planned', 'running', 'ended'], 'Stage') || fail(400, 'Nothing to change.');
   await db.prepare('UPDATE programs SET planned = ?2, ended_at = CASE WHEN ?3 = 1 THEN COALESCE(ended_at, ?4) END WHERE id = ?1')
     .bind(ids[0], stage === 'planned' ? 1 : 0, stage === 'ended' ? 1 : 0, stamp(Date.now())).run();
@@ -366,14 +428,14 @@ const readReport = (db, programId) => db.prepare(
 const listPhotos = async (db, programId) => (await db.prepare(
   'SELECT f.id, f.at, p.name AS by_name FROM program_photos f LEFT JOIN people p ON p.id = f.by_id WHERE f.program_id = ? ORDER BY f.id').bind(programId).all()).results;
 
-route('GET', '/programs/:id/report', 'admin', async ({ db, ids }) => {
+route('GET', '/programs/:id/report', 'program.read', async ({ db, ids }) => {
   const program = await findProgram(db, ids[0]);
   const { n } = await db.prepare("SELECT COUNT(*) AS n FROM entries WHERE program_id = ? AND status = 'attended'").bind(ids[0]).first();
   return json({ ...program, attended: n, report: await readReport(db, ids[0]), photos: await listPhotos(db, ids[0]) });
 });
 
 // version is the one the writer started from (0 for a first report). If someone else saved since, nothing is overwritten.
-route('PUT', '/programs/:id/report', 'admin', async ({ db, user, body, ids }) => {
+route('PUT', '/programs/:id/report', 'program.write', async ({ db, user, body, ids }) => {
   const words = text(body.text, 20000) || fail(400, 'Write the report first.');
   await findProgram(db, ids[0]);
   const saved = await db.prepare(
@@ -393,7 +455,7 @@ function readJpeg(v, max) {
   try { Uint8Array.fromBase64(v); } catch { fail(400, 'That photo could not be used.'); }
   return v;
 }
-route('POST', '/programs/:id/photos', 'admin', async ({ db, user, body, ids }) => {
+route('POST', '/programs/:id/photos', 'program.write', async ({ db, user, body, ids }) => {
   const key = /^[0-9a-f-]{36}$/.exec(body.key || '')?.[0] || fail(400, 'Bad request.');
   const full = readJpeg(body.full, 1300000), thumb = readJpeg(body.thumb, 150000);
   await findProgram(db, ids[0]);
@@ -406,14 +468,21 @@ route('POST', '/programs/:id/photos', 'admin', async ({ db, user, body, ids }) =
   return json({ photos: await listPhotos(db, ids[0]) }, 201);
 });
 
-route('DELETE', '/photos/:id', 'admin', async ({ db, ids }) => {
+const findPhoto = async (db, user, need, id, columns = '') => {
+  const photo = await db.prepare(`SELECT program_id${columns} FROM program_photos WHERE id = ?`).bind(id).first() || fail(404, 'That photo no longer exists.');
+  needProgram(user, need, photo.program_id);
+  return photo;
+};
+
+route('DELETE', '/photos/:id', 'some.write', async ({ db, user, ids }) => {
+  await findPhoto(db, user, 'write', ids[0]);
   await db.prepare('DELETE FROM program_photos WHERE id = ?').bind(ids[0]).run();
   return json({ ok: true });
 });
 
 // A photo never changes, so the device may keep it, but only for the login it was given to: logging out changes the cookie.
-for (const size of ['full', 'thumb']) route('GET', `/photos/:id/${size}`, 'admin', async ({ db, ids }) => {
-  const photo = await db.prepare(`SELECT ${size} AS data FROM program_photos WHERE id = ?`).bind(ids[0]).first() || fail(404, 'That photo no longer exists.');
+for (const size of ['full', 'thumb']) route('GET', `/photos/:id/${size}`, 'programs.read', async ({ db, user, ids }) => {
+  const photo = await findPhoto(db, user, 'read', ids[0], `, ${size} AS data`);
   return new Response(Uint8Array.fromBase64(photo.data), { headers: {
     'Content-Type': 'image/jpeg', 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'private, max-age=31536000, immutable', Vary: 'Cookie',
   } });
@@ -426,10 +495,10 @@ const RESPONSIBILITIES = `SELECT r.id, r.name, (SELECT COUNT(*) FROM program_rol
 const readResponsibility = (body) => text(body.name, 60) || fail(400, 'Enter a name.');
 const nameTaken = (e, name) => (/UNIQUE/i.test(e.message) ? fail(409, `There is already one called ${name}.`) : Promise.reject(e));
 
-route('GET', '/responsibilities', 'admin', async ({ db }) => json((await db.prepare(RESPONSIBILITIES).all()).results));
+route('GET', '/responsibilities', 'programs.read', async ({ db }) => json((await db.prepare(RESPONSIBILITIES).all()).results));
 
 // A new one goes to the end of the list.
-route('POST', '/responsibilities', 'admin', async ({ db, body }) => {
+route('POST', '/responsibilities', 'programs.write', async ({ db, body }) => {
   const name = readResponsibility(body);
   const row = await db.prepare(
     'INSERT INTO responsibilities (name, sort_order) VALUES (?, (SELECT COALESCE(MAX(sort_order), 0) + 1 FROM responsibilities)) RETURNING id, name, 0 AS used'
@@ -437,14 +506,14 @@ route('POST', '/responsibilities', 'admin', async ({ db, body }) => {
   return json(row, 201);
 });
 
-route('PUT', '/responsibilities/:id', 'admin', async ({ db, body, ids }) => {
+route('PUT', '/responsibilities/:id', 'programs.write', async ({ db, body, ids }) => {
   const name = readResponsibility(body);
   const row = await db.prepare('UPDATE responsibilities SET name = ? WHERE id = ? RETURNING id, name').bind(name, ids[0]).first().catch((e) => nameTaken(e, name));
   return json(row || fail(404, 'That responsibility no longer exists.'));
 });
 
 // Also takes it away from everyone who had it, in every program.
-route('DELETE', '/responsibilities/:id', 'admin', async ({ db, ids }) => {
+route('DELETE', '/responsibilities/:id', 'programs.write', async ({ db, ids }) => {
   await db.prepare('DELETE FROM responsibilities WHERE id = ?').bind(ids[0]).run();
   return json({ ok: true });
 });
@@ -454,12 +523,12 @@ const roles = async (db, programId) =>
 const skipped = async (db, programId) =>
   (await db.prepare('SELECT responsibility_id FROM program_skips WHERE program_id = ?').bind(programId).all()).results.map((r) => r.responsibility_id);
 
-route('GET', '/programs/:id/team', 'admin', async ({ db, ids }) => {
+route('GET', '/programs/:id/team', 'program.read', async ({ db, ids }) => {
   return json({ ...(await findProgram(db, ids[0])), responsibilities: (await db.prepare(RESPONSIBILITIES).all()).results, roles: await roles(db, ids[0]), skipped: await skipped(db, ids[0]) });
 });
 
 // on true gives the person the responsibility in this program, false takes it away.
-route('PUT', '/programs/:id/team', 'admin', async ({ db, body, ids }) => {
+route('PUT', '/programs/:id/team', 'program.write', async ({ db, body, ids }) => {
   const found = await db.prepare(
     'SELECT (SELECT 1 FROM programs WHERE id = ?1) AS program, (SELECT 1 FROM responsibilities WHERE id = ?2) AS responsibility, (SELECT 1 FROM people WHERE id = ?3) AS person'
   ).bind(ids[0], Number(body.responsibility_id) || 0, Number(body.person_id) || 0).first();
@@ -474,7 +543,7 @@ route('PUT', '/programs/:id/team', 'admin', async ({ db, body, ids }) => {
 });
 
 // needed false says this program does not need the responsibility; true brings it back.
-route('PUT', '/programs/:id/needed', 'admin', async ({ db, body, ids }) => {
+route('PUT', '/programs/:id/needed', 'program.write', async ({ db, body, ids }) => {
   const found = await db.prepare(
     'SELECT (SELECT 1 FROM programs WHERE id = ?1) AS program, (SELECT 1 FROM responsibilities WHERE id = ?2) AS responsibility'
   ).bind(ids[0], Number(body.responsibility_id) || 0).first();
@@ -498,12 +567,12 @@ function readAgendaItem(body) {
   return [start, text(body.title, 120) || fail(400, 'Enter what happens.'), text(body.lead, 80), text(body.notes, 500)];
 }
 
-route('GET', '/programs/:id/agenda', 'admin', async ({ db, ids }) => {
+route('GET', '/programs/:id/agenda', 'program.read', async ({ db, ids }) => {
   return json({ ...(await findProgram(db, ids[0])), items: await agenda(db, ids[0]) });
 });
 
 // A new item goes to the end.
-route('POST', '/programs/:id/agenda', 'admin', async ({ db, body, ids }) => {
+route('POST', '/programs/:id/agenda', 'program.write', async ({ db, body, ids }) => {
   const item = readAgendaItem(body);
   if (!(await db.prepare('SELECT 1 FROM programs WHERE id = ?').bind(ids[0]).first())) fail(404, 'That program no longer exists.');
   const { id } = await db.prepare(
@@ -512,22 +581,25 @@ route('POST', '/programs/:id/agenda', 'admin', async ({ db, body, ids }) => {
   return json({ id, items: await agenda(db, ids[0]) }, 201);
 });
 
-route('PUT', '/agenda/:id', 'admin', async ({ db, body, ids }) => {
+route('PUT', '/agenda/:id', 'some.write', async ({ db, user, body, ids }) => {
   const [start_time, title, lead, notes] = readAgendaItem(body), next = { start_time, title, lead, notes };
   const before = await db.prepare('SELECT program_id, start_time, title, lead, notes FROM agenda_items WHERE id = ?').bind(ids[0]).first() || fail(404, 'That item is no longer on the agenda.');
+  needProgram(user, 'write', before.program_id);
   const conflicts = merge(next, before, body._base);
   await db.prepare('UPDATE agenda_items SET start_time = ?, title = ?, lead = ?, notes = ? WHERE id = ?').bind(next.start_time, next.title, next.lead, next.notes, ids[0]).run();
   return json({ items: await agenda(db, before.program_id), ...(conflicts.length ? { conflicts } : {}) });
 });
 
-route('DELETE', '/agenda/:id', 'admin', async ({ db, ids }) => {
-  const gone = await db.prepare('DELETE FROM agenda_items WHERE id = ? RETURNING program_id').bind(ids[0]).first() || fail(404, 'That item is no longer on the agenda.');
+route('DELETE', '/agenda/:id', 'some.write', async ({ db, user, ids }) => {
+  const gone = await db.prepare('SELECT program_id FROM agenda_items WHERE id = ?').bind(ids[0]).first() || fail(404, 'That item is no longer on the agenda.');
+  needProgram(user, 'write', gone.program_id);
+  await db.prepare('DELETE FROM agenda_items WHERE id = ?').bind(ids[0]).run();
   return json({ items: await agenda(db, gone.program_id) });
 });
 
 // ids is the agenda in its new order. Items it does not name (added by someone else meanwhile) stay after
 // them in the order they had, and items that are gone are skipped, so a late reorder still fits.
-route('PUT', '/programs/:id/agenda/order', 'admin', async ({ db, body, ids }) => {
+route('PUT', '/programs/:id/agenda/order', 'program.write', async ({ db, body, ids }) => {
   if (!Array.isArray(body.ids)) fail(400, 'Bad request.');
   const now = (await agenda(db, ids[0])).map((x) => x.id), named = [...new Set(body.ids.map(Number))].filter((id) => now.includes(id));
   const next = [...named, ...now.filter((id) => !named.includes(id))];
@@ -577,10 +649,11 @@ async function snapshot(db, programId, people) {
   return { entries: entries.results, events: events.results };
 }
 
-// Admins record for anyone. Callers only for people assigned to them, until attendance is marked.
+// Whoever may change the program records for anyone in it. Others only for people assigned to them, until attendance is marked.
 route('POST', '/programs/:id/log', 'user', async ({ db, user, body, ids }) => {
   const kind = oneOf(body.kind, LOGGABLE, 'That choice') || fail(400, 'Choose what happened.');
-  if (kind === 'attended' && !user.is_admin) fail(403, 'Only admins can mark attendance.');
+  const edits = mayProgram(user, 'write', ids[0]);
+  if (kind === 'attended' && !edits) fail(403, 'You do not have access to mark attendance.');
   const due = kind === 'later' ? Math.floor(Date.parse(body.follow_up_at) / 1000) * 1000 : null;
   if (Number.isNaN(due)) fail(400, 'Choose when to call back.');
   const list = Array.isArray(body.person_ids) ? [...new Set(body.person_ids.filter(Number.isInteger))] : [];
@@ -589,7 +662,7 @@ route('POST', '/programs/:id/log', 'user', async ({ db, user, body, ids }) => {
   // When it happened, as the device recorded it. Anything odd (the future, long ago) counts as now.
   const said = Date.parse(body.at), at = stamp(said > Date.now() - 30 * 864e5 && said < Date.now() + 3e5 ? said : Date.now());
   const people = JSON.stringify(list);
-  if (!user.is_admin) {
+  if (!edits) {
     // Something recorded offline before the end still counts, even though it arrives after it.
     if (program.ended_at && at > program.ended_at) fail(403, 'This program has ended.');
     if (program.planned) fail(403, 'This program has not started yet.');
@@ -616,15 +689,16 @@ route('POST', '/programs/:id/log', 'user', async ({ db, user, body, ids }) => {
   return json({ event_ids: added.results.map((r) => r.id), ...(await snapshot(db, ids[0], people)) });
 });
 
-// Removes log entries. Callers can take back only what they recorded themselves.
+// Removes log entries. Someone who only calls can take back only what they recorded themselves.
 route('POST', '/programs/:id/undo', 'user', async ({ db, user, body, ids }) => {
   const list = Array.isArray(body.event_ids) ? body.event_ids.filter(Number.isInteger) : [];
   if (!list.length) fail(400, 'Nothing to remove.');
-  const own = user.is_admin ? '' :
+  const edits = mayProgram(user, 'write', ids[0]);
+  const own = edits ? '' :
     ` AND by_id = ?3 AND person_id IN (SELECT person_id FROM entries WHERE program_id = ?1 AND caller_id = ?3 AND status <> 'attended')`;
   const [removed] = await db.batch([
     db.prepare(`DELETE FROM events WHERE program_id = ?1 AND id IN (SELECT value FROM json_each(?2))${own} RETURNING person_id`)
-      .bind(ids[0], JSON.stringify(list), ...(user.is_admin ? [] : [user.id])),
+      .bind(ids[0], JSON.stringify(list), ...(edits ? [] : [user.id])),
     recompute(db, ids[0]),
   ]);
   if (!removed.results.length) {
@@ -635,12 +709,14 @@ route('POST', '/programs/:id/undo', 'user', async ({ db, user, body, ids }) => {
   }
   return json(await snapshot(db, ids[0], JSON.stringify([...new Set(removed.results.map((r) => r.person_id))])));
 });
-// Sets or clears the note on a log entry. Callers only on entries they recorded themselves.
+
+// Sets or clears the note on a log entry. Someone who only calls can do so on entries they recorded themselves.
 route('POST', '/programs/:id/note', 'user', async ({ db, user, body, ids }) => {
-  const own = user.is_admin ? '' :
+  const edits = mayProgram(user, 'write', ids[0]);
+  const own = edits ? '' :
     ` AND by_id = ?4 AND person_id IN (SELECT person_id FROM entries WHERE program_id = ?1 AND caller_id = ?4 AND status <> 'attended')`;
   const changed = await db.prepare(`UPDATE events SET note = ?3 WHERE program_id = ?1 AND id = ?2${own} RETURNING person_id`)
-    .bind(ids[0], Number(body.event_id) || 0, text(body.note, 500), ...(user.is_admin ? [] : [user.id])).first();
+    .bind(ids[0], Number(body.event_id) || 0, text(body.note, 500), ...(edits ? [] : [user.id])).first();
   if (!changed) fail(403, 'That can no longer be changed.');
   return json(await snapshot(db, ids[0], JSON.stringify([changed.person_id])));
 });
@@ -666,8 +742,8 @@ async function handle(req, env) {
   }
   const user = await currentUser(req, db);
   if (match.access !== 'public' && !user) fail(401, 'Please log in again.');
-  if (match.access === 'admin' && !user.is_admin) fail(403, 'Only admins can do this.');
   const ids = url.pathname.match(match.pattern).slice(1).map(Number);
+  ACCESS[match.access](user, ids);
   // A change that carries its own id is applied once: a repeat gets the answer the first one got.
   const op = user && req.method !== 'GET' ? /^[0-9a-f-]{36}$/.exec(req.headers.get('X-Op') || '')?.[0] : null;
   if (op) {
@@ -675,6 +751,7 @@ async function handle(req, env) {
     if (seen) return new Response(seen.body, { status: seen.status, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } });
   }
   const res = await match.handler({ req, env, db, user, body, ids });
+  if (user) res.headers.set('X-Access', accessTag(user));
   if (op && res.ok) {
     await db.prepare('INSERT OR IGNORE INTO ops (id, person_id, status, body) VALUES (?, ?, ?, ?)').bind(op, user.id, res.status, await res.clone().text()).run();
     if (Math.random() < 0.02) await db.prepare("DELETE FROM ops WHERE at < strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-30 days')").run();

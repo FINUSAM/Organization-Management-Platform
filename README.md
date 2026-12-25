@@ -7,13 +7,13 @@ It is built for phones first, with a larger layout on desktop, and runs on Cloud
 ## Features
 
 - **People** — one register of members with unit, type, tier, phone and notes. Search, filter, sort and export it.
-- **Logins** — members sign in with their phone number and a password. There are two roles: admin and caller.
+- **Logins and access** — members sign in with their phone number and a password. For each login, choose what they can see and change. See [Access](#access).
 - **Programs** — create a program and every member is added to it automatically. A program goes from planned, to running, to ended.
 - **Calendar** — a year view of past, current and planned programs. Plan one ahead on a day, or just in a month. Set the start and end of the current term to see how far along it is.
 - **Follow-up** — record what happened with one tap: messaged, called but no answer, will tell later, coming, reconfirmed, not coming, attended. The app works out each person's status from this history.
 - **Call-backs** — when someone says "I'll tell you later", set a time. They show up under "Due now" when it arrives.
-- **My calls** — each caller sees only the people assigned to them, with Call and WhatsApp buttons.
-- **Responsibilities** — put people in charge of things in a program, such as convenor, food, delegation or media. Admins can add more to the list at any time, and set aside the ones a program does not need.
+- **My calls** — everyone who logs in has a list of the people assigned to them, with Call and WhatsApp buttons.
+- **Responsibilities** — put people in charge of things in a program, such as convenor, food, delegation or media. Add more to the list at any time, and set aside the ones a program does not need.
 - **Agenda** — list what happens in a program, in order, with the time and who does it.
 - **Report and photos** — end a program when it is over, then submit its report and add photos.
 - **Works offline** — keep working without a connection; changes are sent when it is back. See [Working offline](#working-offline).
@@ -39,12 +39,25 @@ When two people change the same thing, these rules decide the result:
 
 A change is never applied twice, even if it has to be sent again.
 
-## Roles
+## Access
 
-| Role | Can do |
+An **admin** can do everything, including giving others a login. For everyone else, an admin chooses:
+
+| Part | Choices |
 | --- | --- |
-| Admin | Everything: people, logins, programs, assigning callers, responsibilities, settings |
-| Caller | See the people assigned to them and record how each call went |
+| People | No access, view, or edit |
+| Programs | No access, view all, or edit all |
+| Some programs | Without "edit all", tick the programs they can edit. They can see those even without "view all" |
+
+Good to know:
+
+- Everyone who logs in can follow up the people assigned to them, whatever else they can do.
+- Editing a program covers everything inside it: follow-up, callers, attendance, responsibilities, agenda, report and photos. Creating and deleting programs, the term, and the list of responsibilities need "edit all".
+- Someone who works on a program but has no access to People sees names and units there, and phone numbers only if they can edit a program. Other details stay hidden.
+- Only admins can change the phone number of someone who logs in, or delete them.
+- A change in access counts straight away, even if the person has the app open.
+
+The rules live in `ACCESS` in `src/worker.js`. The server checks every request; the screens only hide what it would refuse.
 
 ## Tech stack
 
@@ -166,8 +179,9 @@ For now they also need a private member list that is not part of this repository
 
 - Passwords are stored hashed, never as plain text.
 - Repeated wrong passwords are blocked for a while.
-- Callers can only read the people assigned to them.
-- Pages saved for offline use stay on the device and are removed when you log out.
+- The server checks what each person may see and change on every request.
+- Pages saved for offline use stay on the device. They are removed when you log out, or when your access changes.
+- Photos are shrunk on the device before they are sent, which also removes the location stored in them.
 - Member data and secrets are never committed. Keep `.dev.vars` and the `data/` folder out of version control.
 
 ## Contributing

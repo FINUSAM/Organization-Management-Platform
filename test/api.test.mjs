@@ -410,6 +410,92 @@ try {
     await admin('DELETE', at);
     assert.equal((await admin('GET', `/photos/${left.id}/full`)).status, 404);
   });
+  await check('access: each level opens exactly what it says, from the next request', async () => {
+    const one = (await admin('POST', '/programs', { name: 'One', date: '2026-11-01' })).data.id, two = (await admin('POST', '/programs', { name: 'Two', date: '2026-11-02' })).data.id;
+    const item = (await admin('POST', `/programs/${two}/agenda`, { title: 'Opening' })).data.id;
+    const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 0xff, 0xd9]).toString('base64');
+    const photo = (await admin('POST', `/programs/${two}/photos`, { key: crypto.randomUUID(), full: jpeg, thumb: jpeg })).data.photos[0].id;
+    const set = async (access) => { const r = await admin('PUT', `/people/${C}/access`, { can_login: true, people_access: 'none', programs_access: 'none', program_ids: [], ...access }); assert.equal(r.status, 200); return r.data; };
+    await set({ password: 'caller-pass-5' });
+    assert.equal((await caller('POST', '/login', { phone: callerPhone, password: 'caller-pass-5' })).status, 200);
+    const person = { name: 'New', unit: 'U', type: 'Member' };
+    // Every kind of request, what it is about, and whether it only reads.
+    const calls = {
+      people: [['GET', '/people/57/history'], ['PUT', '/people/57', {}], ['POST', '/people', {}]],
+      all: [['POST', '/programs', {}], ['PUT', '/term', { start: 'x' }], ['POST', '/responsibilities', {}], ['PUT', '/responsibilities/1', {}], ['DELETE', '/responsibilities/9999'], ['DELETE', '/programs/9999']],
+      seen: [['GET', '/programs'], ['GET', '/term'], ['GET', '/responsibilities']],
+      program: (id) => [['GET', `/programs/${id}`], ['GET', `/programs/${id}/team`], ['GET', `/programs/${id}/agenda`], ['GET', `/programs/${id}/report`],
+        ['PUT', `/programs/${id}`, {}], ['PUT', `/programs/${id}/stage`, {}], ['PUT', `/programs/${id}/entries`, {}], ['PUT', `/programs/${id}/report`, {}], ['POST', `/programs/${id}/photos`, {}],
+        ['PUT', `/programs/${id}/team`, {}], ['PUT', `/programs/${id}/needed`, {}], ['POST', `/programs/${id}/agenda`, {}], ['PUT', `/programs/${id}/agenda/order`, {}],
+        ['POST', `/programs/${id}/log`, { person_ids: [93], kind: 'message' }], ['POST', `/programs/${id}/log`, { person_ids: [93], kind: 'attended' }]],
+      items: [['GET', `/photos/${photo}/no`], ['PUT', `/agenda/${item}`, { title: 'Opening' }]],
+    };
+    // Refused means 403. Allowed means it got past the access check, whatever it then thought of the empty request.
+    const expect = async (what, list, level) => {
+      for (const [m, p, b] of list) {
+        const { status } = await caller(m, p, b), allowed = level === 'write' || (level === 'read' && m === 'GET');
+        assert.equal(status !== 403, allowed, `${what}: ${m} ${p} gave ${status}`);
+      }
+    };
+    const names = async () => (await caller('GET', '/people'));
+    for (const [people_access, programs_access, picks] of [['none', 'none', []], ['read', 'none', []], ['write', 'none', []], ['read', 'read', []], ['none', 'read', [two]], ['none', 'none', [two]], ['read', 'write', []], ['write', 'write', []]]) {
+      await set({ people_access, programs_access, program_ids: picks });
+      const what = `people ${people_access}, programs ${programs_access}, picked ${picks.length}`, any = programs_access !== 'none' || picks.length > 0;
+      await expect(what, calls.people, people_access);
+      await expect(what, calls.all, programs_access === 'write' ? 'write' : 'none');
+      await expect(what, calls.seen, any ? 'read' : 'none');
+      await expect(what, calls.program(one), programs_access);
+      await expect(what, calls.program(two), picks.length ? 'write' : programs_access);
+      await expect(what, calls.items.slice(1), picks.length ? 'write' : programs_access);
+      await expect(what, [['PUT', `/people/${C}/access`, { can_login: true, is_admin: true }]], 'none');
+      if (any) assert.deepEqual((await caller('GET', '/programs')).data.map((g) => g.id).filter((id) => [one, two].includes(id)).sort(), programs_access === 'none' ? [two] : [one, two].sort(), what);
+      // Names for whoever works on a program, numbers for whoever calls, the rest only with People.
+      const r = await names();
+      if (people_access === 'none' && !any) { assert.equal(r.status, 403); continue; }
+      const keys = Object.keys(r.data.people[0]);
+      assert.equal(keys.includes('phone'), people_access !== 'none' || picks.length > 0 || programs_access === 'write', what);
+      assert.equal(keys.includes('notes'), people_access !== 'none', what);
+      for (const k of ['is_admin', 'last_login_at', 'people_access', 'program_ids', 'password_hash']) assert.ok(!keys.includes(k), `${what}: ${k}`);
+      const me = (await caller('GET', '/me')).data.user;
+      assert.deepEqual([me.people_access, me.programs_access, me.program_ids], [people_access, programs_access, picks]);
+    }
+
+    // Every answer says what the access is now, so an open app can tell that it changed.
+    await set({ people_access: 'read', program_ids: [two, one] });
+    const login = await fetch(BASE + '/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ phone: callerPhone, password: 'caller-pass-5' }) });
+    const seen = await fetch(BASE + '/api/my-calls', { headers: { Cookie: login.headers.get('set-cookie').split(';')[0] } });
+    assert.equal(seen.headers.get('x-access'), `read none ${[one, two].sort((a, b) => a - b).join(' ')}`);
+
+    // Photos follow their program.
+    await set({ people_access: 'write', program_ids: [one] });
+    assert.equal((await caller('GET', `/photos/${photo}/full`)).status, 403);
+    assert.equal((await caller('DELETE', `/photos/${photo}`)).status, 403);
+    assert.equal((await caller('DELETE', `/agenda/${item}`)).status, 403);
+    assert.equal((await admin('GET', `/programs/${two}/agenda`)).data.items.length, 1);
+    // Someone's history shows only the programs the reader may see.
+    assert.deepEqual((await caller('GET', '/people/57/history')).data.map((x) => x.id), [one]);
+    // Editing people does not reach anyone's login.
+    const boss = (await admin('GET', '/people')).data.people.find((p) => p.is_admin);
+    assert.equal((await caller('PUT', `/people/${boss.id}`, { ...boss, phone: '+919000000001' })).status, 403);
+    assert.equal((await caller('PUT', `/people/${boss.id}`, { ...boss, location: 'Here' })).data.location, 'Here');
+    assert.equal((await caller('DELETE', `/people/${boss.id}`)).status, 403);
+    await admin('PUT', `/people/${boss.id}`, boss);
+    const added = (await caller('POST', '/people', person)).data;
+    assert.ok(added.id); assert.ok(!('is_admin' in added));
+    assert.equal((await caller('DELETE', `/people/${added.id}`)).status, 200);
+
+    // Leaving parts out keeps them, admins and switched-off logins hold none, and bad values are refused.
+    await admin('PUT', `/people/${C}/access`, { can_login: true });
+    const now = async () => { const p = (await admin('GET', '/people')).data.people.find((x) => x.id === C); return [p.people_access, p.programs_access, p.program_ids]; };
+    assert.deepEqual(await now(), ['write', 'none', [one]]);
+    assert.equal((await admin('PUT', `/people/${C}/access`, { can_login: true, people_access: 'all' })).status, 400);
+    await set({ programs_access: 'read', program_ids: [one, 9999, 'x'] }); assert.deepEqual(await now(), ['none', 'read', [one]]);
+    await set({ programs_access: 'write', program_ids: [one] }); assert.deepEqual(await now(), ['none', 'write', []]);
+    await set({ people_access: 'read', program_ids: [one] });
+    await admin('DELETE', `/programs/${one}`); assert.deepEqual(await now(), ['read', 'none', []]);
+    await admin('PUT', `/people/${C}/access`, { can_login: false }); assert.deepEqual(await now(), ['none', 'none', []]);
+    await admin('DELETE', `/programs/${two}`);
+  });
   await check('password guessing is stopped', async () => {
     let last; for (let i = 0; i < 9; i++) last = await anon('POST', '/login', { phone: '+919000000000', password: 'guess' + i });
     assert.equal(last.status, 429);

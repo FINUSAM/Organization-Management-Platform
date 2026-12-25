@@ -52,6 +52,10 @@ export function lock() {
   for (const k of Object.keys(localStorage)) if (k === PREFIX + 'me' || (k.startsWith(PREFIX) && k.includes(':get:'))) localStorage.removeItem(k);
   me = null;
 }
+// What they may see has changed: nothing saved before that is kept.
+export function dropSaved() {
+  for (const k of Object.keys(localStorage)) if (k.startsWith(PREFIX) && k.includes(':get:')) localStorage.removeItem(k);
+}
 export function forget() {
   for (const k of Object.keys(localStorage)) if (k.startsWith(PREFIX)) localStorage.removeItem(k);
   me = null; changed();
