@@ -145,7 +145,7 @@ button.over { width: 100%; border: 0; border-top: 1px solid var(--line); backgro
 .duty .who { grid-column: 1; overflow-wrap: anywhere; }
 .duty.open .who { color: var(--muted); }
 .duty .icon { grid-column: 2; grid-row: 1 / span 2; color: var(--muted); }
-.pick .more { padding: .8rem 0 0; }
+.pick .more { padding: .8rem var(--pad) 0; } .pick h3 { margin: 0; padding: 1.1rem var(--pad) .5rem; font-size: .875rem; color: var(--muted); }
 .skipped { color: var(--muted); margin-top: 1rem; } .skipped .link { color: var(--muted); font-size: .875rem; }
 .holder { display: flex; align-items: center; gap: .6rem; min-height: 4.25rem; padding: .5rem 0; border-bottom: 1px solid var(--line); }
 .holder .who { flex: 1; min-width: 0; display: grid; gap: .1rem; }

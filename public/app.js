@@ -1269,16 +1269,21 @@ async function programForm(p, start = {}) {
 }
 
 // A searchable list of people; resolves to a person id, or null for "Nobody".
-function pickPerson({ title, note, list, nobody }) {
+// first(p) puts those it is true for on top, with the others under the heading `rest`. guests: a name that is not in the list can be typed, and comes back as `name`.
+function pickPerson({ title, note, list, nobody, first, rest, guests }) {
   return dialog(`${dialogHead(title, note)}${searchBox()}<div class="pick"></div>`, (d, close) => {
     const draw = () => {
-      const q = $('input', d).value;
-      $('.pick', d).innerHTML = (nobody && !q ? `<button data-id="none"><span class="grow muted">${nobody}</span></button>` : '') + list.filter((p) => matches(p, q)).map((p) =>
-        `<button data-id="${p.id}"><span class="grow"><span class="name">${esc(p.name)}</span> <span class="muted small">${esc(p.unit)}</span></span>${p.can_login ? '<span class="muted small">Has login</span>' : ''}</button>`).join('');
+      const q = $('input', d).value, typed = q.trim().replace(/\s+/g, ' ').slice(0, 80), found = list.filter((p) => matches(p, q));
+      const row = (p) => `<button data-id="${p.id}"><span class="grow"><span class="name">${esc(p.name)}</span> <span class="muted small">${esc(p.unit)}</span></span>${p.can_login ? '<span class="muted small">Has login</span>' : ''}</button>`;
+      const top = first ? found.filter(first) : found, others = first ? found.filter((p) => !first(p)) : [];
+      const guest = guests && /\p{L}/u.test(typed) && !list.some((p) => p.name.toLowerCase() === typed.toLowerCase());
+      $('.pick', d).innerHTML = (nobody && !q ? `<button data-id="none"><span class="grow muted">${nobody}</span></button>` : '') + top.map(row).join('')
+        + (others.length ? (top.length ? `<h3>${esc(rest)}</h3>` : '') + others.map(row).join('') : '') + (found.length || guest ? '' : '<p class="muted small more">Nobody matches.</p>')
+        + (guest ? `<button data-guest><span class="grow"><span class="name">${esc(typed)}</span> <span class="muted small">Add as a guest, not in the list</span></span>${icon('plus')}</button>` : '');
     };
     draw();
     $('input', d).oninput = draw;
-    $('.pick', d).onclick = (e) => { const b = e.target.closest('button'); if (b) close({ id: b.dataset.id === 'none' ? null : Number(b.dataset.id) }); };
+    $('.pick', d).onclick = (e) => { const b = e.target.closest('button'); if (b) close('guest' in b.dataset ? { id: null, name: $('.name', b).textContent } : { id: b.dataset.id === 'none' ? null : Number(b.dataset.id) }); };
   });
 }
 // Only those who can log in and open the program. A page saved before the server sent them has just the logins.
@@ -1849,17 +1854,27 @@ async function tasksScreen(_, current) {
 
 const timeText = (t) => (t ? clock(new Date(`2000-01-01T${t}:00`)) : '');
 
-function agendaForm(programId, item) {
+// Who does an item: someone from the list, those the program is for first, or a guest typed in. Resolves to { lead }, or nothing if it was closed.
+async function pickLead(page, title, lead) {
+  const inIt = isFor(page), list = people.map((p) => ({ ...p, can_login: 0 })).sort((a, b) => a.name.localeCompare(b.name));
+  const r = await pickPerson({ title: title ? `Who does "${title}"?` : 'Who does it?', note: 'For a guest who is not listed, type their name.', list, nobody: lead ? `Nobody (remove ${esc(lead)})` : '', first: inIt, rest: 'Others', guests: true });
+  return r && { lead: r.id ? people.find((p) => p.id === r.id).name : r.name || null };
+}
+function agendaForm(page, item) {
+  let lead = item?.lead || null;
   return dialog(`${dialogHead(item ? 'Edit item' : 'Add to agenda')}<form class="grid2">
     <label class="field wide">What happens<input name="title" maxlength="120" value="${esc(item?.title)}" required></label>
-    <label class="field">Time (optional)<input name="start_time" type="time" value="${esc(item?.start_time)}"></label>
-    <label class="field">By (optional)<input name="lead" maxlength="80" list="names" autocomplete="off" value="${esc(item?.lead)}"></label>
-    <datalist id="names">${people.map((p) => `<option value="${esc(p.name)}">`).join('')}</datalist>
+    <div class="field wide">Who does it? (optional)<button class="btn pickf" type="button" data-lead aria-haspopup="dialog"></button></div>
+    <label class="field wide">Time (optional)<input name="start_time" type="time" value="${esc(item?.start_time)}"></label>
     <label class="field wide">Notes (optional)<textarea name="notes" maxlength="500">${esc(item?.notes)}</textarea></label>
     <p class="error wide" role="alert"></p>
     <div class="actions wide">${item ? '<button class="btn danger" type="button" data-delete>Delete</button>' : '<button class="btn" type="button" data-close>Cancel</button>'}<button class="btn primary">${item ? 'Save' : 'Add'}</button></div></form>`,
   (d, close) => {
-    onSubmit($('form', d), async (f) => close(await api(item ? 'PUT' : 'POST', item ? `/agenda/${item.id}` : `/programs/${programId}/agenda`, f)));
+    const form = $('form', d), who = $('[data-lead]', d);
+    const show = () => { who.innerHTML = `<span${lead ? '' : ' class="muted"'}>${esc(lead || 'Choose a person')}</span>${icon('down')}`; who.setAttribute('aria-label', `Who does it: ${lead || 'nobody yet'}`); };
+    show();
+    who.onclick = async () => { const r = await pickLead(page, form.title.value.trim(), lead); if (r) { lead = r.lead; show(); } };
+    onSubmit(form, async (f) => close(await api(item ? 'PUT' : 'POST', item ? `/agenda/${item.id}` : `/programs/${page.id}/agenda`, { ...f, lead })));
     if (item) $('[data-delete]', d).onclick = async () => {
       if (!(await confirmDialog('Delete this item?', item.title, 'Delete'))) return;
       try { close(await api('DELETE', `/agenda/${item.id}`)); } catch (e) { $('.error', d).textContent = e.message; }
@@ -1885,7 +1900,7 @@ async function agendaScreen(id, current) {
     $('#move').textContent = moving ? 'Done' : 'Reorder';
     $('#move').classList.toggle('on', moving);
     $('#agenda').classList.toggle('notimes', !items.some((x) => x.start_time));
-    $('#agenda').innerHTML = items.map((x, i) => `<div class="item" data-id="${x.id}"><button class="what" data-edit${mine ? '' : ' disabled'}><span class="at">${timeText(x.start_time)}</span><span class="grow"><span class="name">${esc(x.title)}</span>${x.lead ? `<small>${esc(x.lead)}</small>` : ''}${x.notes ? `<small class="notes">${esc(x.notes)}</small>` : ''}</span></button>${moving
+    $('#agenda').innerHTML = items.map((x, i) => `<div class="item" data-id="${x.id}"><button class="what" data-edit${mine ? '' : ' disabled'}><span class="at">${timeText(x.start_time)}</span><span class="grow"><span class="name">${esc(x.title)}</span>${x.lead ? `<small>${esc(x.lead)}</small>` : ''}${x.notes ? `<small class="notes">${esc(x.notes)}</small>` : ''}</span></button>${mine && !moving && !x.lead ? `<button class="btn" data-assign aria-label="Choose who does ${esc(x.title)}">Assign</button>` : ''}${moving
       ? `<span class="arrows"><button class="btn square" data-step="-1"${i ? '' : ' disabled'} aria-label="Move ${esc(x.title)} up">${icon('up')}</button><button class="btn square" data-step="1"${i < items.length - 1 ? '' : ' disabled'} aria-label="Move ${esc(x.title)} down">${icon('down')}</button></span>` : ''}</div>`).join('')
       || '<div class="empty"><p>Nothing on the agenda yet.</p>' + (mine ? '<p class="small">Add what happens, in order, with a time if you know it.</p>' : '') + '</div>';
   };
@@ -1898,14 +1913,24 @@ async function agendaScreen(id, current) {
     try { await api('PUT', `/programs/${id}/agenda/order`, { ids: next.map((x) => x.id) }); }
     catch (e) { if (items === next) { items = before; draw(); } toast(e.message); }
   };
-  if (mine) $('#add').onclick = async () => save(await agendaForm(id));
+  // Shows the name at once; a failed save takes it off again.
+  const assign = async (x) => {
+    const r = await pickLead(page, x.title, x.lead);
+    if (!r?.lead || !current()) return;
+    const put = (lead) => { items = items.map((i) => (i.id === x.id ? { ...i, lead } : i)); draw(); };
+    put(r.lead);
+    try { save(await api('PUT', `/agenda/${x.id}`, { title: x.title, start_time: x.start_time, notes: x.notes, lead: r.lead })); }
+    catch (e) { put(x.lead); toast(e.message); }
+  };
+  if (mine) $('#add').onclick = async () => save(await agendaForm(page));
   $('#move').onclick = () => { moving = !moving; draw(); };
   $('#text').onclick = () => textDialog([page.name, 'Agenda', '', ...items.map(line)].join('\n'));
   $('#agenda').onclick = async (e) => {
     const row = e.target.closest('.item'); if (!row) return;
     const i = items.findIndex((x) => x.id === Number(row.dataset.id)), arrow = e.target.closest('[data-step]');
     if (arrow) return step(i, Number(arrow.dataset.step));
-    if (!moving && e.target.closest('[data-edit]')) save(await agendaForm(id, items[i]));
+    if (e.target.closest('[data-assign]')) return assign(items[i]);
+    if (!moving && e.target.closest('[data-edit]')) save(await agendaForm(page, items[i]));
   };
   draw();
 }
