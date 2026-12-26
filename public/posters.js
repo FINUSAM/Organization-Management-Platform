@@ -23,7 +23,7 @@ export function clean(d) {
   const template = Object.hasOwn(TEMPLATES, d?.template) ? d.template : 'rally', kinds = TEMPLATES[template].kinds, base = starter(template, kinds && Object.hasOwn(kinds, d?.kind) ? d.kind : undefined);
   const look = {};
   for (const [key, l] of Object.entries(d?.look || {}).slice(0, 200)) if (l && typeof l === 'object') look[key] = {
-    x: within(l.x, -1000, 1000, 0), y: within(l.y, -2000, 2000, 0), size: within(l.size, .3, 3, 1), ...(l.off && { off: true }),
+    x: within(l.x, -1000, 1000, 0), y: within(l.y, -2000, 2000, 0), size: within(l.size, .3, 3, 1), ...(l.off && { off: true }), ...(l.bold && { bold: true }),
     ...(['left', 'center', 'right'].includes(l.align) && { align: l.align }), ...(/^#[0-9a-f]{6}$/i.test(l.color) && { color: l.color }),
   };
   return {
@@ -133,11 +133,32 @@ const menuOf = (name, items) => K.dialog(`${K.dialogHead(name)}<div class="menu"
 // ---------- starting one ----------
 
 const longDate = (d) => new Date((d.length === 7 ? d + '-01' : d) + 'T00:00:00').toLocaleDateString('en-GB', { ...(d.length > 7 && { day: 'numeric' }), month: 'long', year: 'numeric' });
+// A program can have its name in Malayalam too. With both, the large one is whichever the template's title font is made for,
+// and the other goes under it.
+const LANGS = { both: 'Both', en: 'English', ml: 'മലയാളം' };
+const SECOND = { spotlight: 1.3, rally: 1.15, meet: 1, screening: 1.25, clean: 1 };
+const FOR_MALAYALAM = ['anek', 'baloo', 'manjari', 'gayathri', 'serif', 'hand'];
+function nameOn(p, g, lang = 'both') {
+  const both = g.name_ml && lang === 'both', names = [g.name, g.name_ml || g.name];
+  if (lang === 'ml' || (both && FOR_MALAYALAM.includes(p.fonts[0]))) names.reverse();
+  p.text.title = names[0];
+  p.text.subtitle = both ? names[1] : '';
+  // Most templates keep that line small. A name needs more.
+  const { size, bold, ...look } = p.look.subtitle || {};
+  p.look.subtitle = both ? { ...look, size: SECOND[p.template] || 1.7, bold: true } : look;
+}
+// Which of a program's names the poster has now, if it is still as nameOn put it.
+const namesOf = (p, g) => (!g?.name_ml ? undefined : Object.keys(LANGS).find((lang) => {
+  const [a, b] = [p.text.title, p.text.subtitle];
+  return lang === 'both' ? (a === g.name && b === g.name_ml) || (a === g.name_ml && b === g.name) : a === (lang === 'en' ? g.name : g.name_ml) && !b;
+}));
+// The program's own day may be the very one in a template's example. It is still theirs.
+const isTheirs = (p, g, key) => ['date', 'time'].includes(key) && !!g?.date && p.text.date === longDate(g.date);
 // Puts what the app knows about a program on the poster. The words it does not know stay as they were.
-function fill(p, info) {
-  p.text.title = info.name;
+function fill(p, info, lang) {
+  if (!['leaders', 'wishes'].includes(p.template)) p.text.kicker = '';
+  nameOn(p, info, lang);
   if (!['leaders', 'wishes'].includes(p.template)) {
-    p.text.kicker = p.text.subtitle = '';
     if (info.date) p.text.date = longDate(info.date);
     const start = info.agenda.find((a) => a.start_time)?.start_time, day = info.date?.length > 7 && new Date(info.date + 'T00:00:00').toLocaleDateString('en-GB', { weekday: 'long' });
     const time = start && new Date(`2000-01-01T${start}:00`).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
@@ -149,16 +170,17 @@ function fill(p, info) {
 }
 // A new poster from the template that was tapped ("wishes:condolence" where it comes in kinds), about this program if there is one.
 // Good wishes and condolences are about a person, so those keep their own words.
-function begin(chosen, info) {
+function begin(chosen, info, lang) {
   const p = clean(starter(...chosen.split(':')));
-  return info && !['wishes', 'condolence'].includes(p.kind) ? fill(p, info) : p;
+  return info && !['wishes', 'condolence'].includes(p.kind) ? fill(p, info, lang) : p;
 }
 // The same poster in another template: the words, guests, photos and logos someone put on it stay.
-function inTemplate(p, chosen) {
-  const before = starter(p.template, p.kind), next = clean(starter(...chosen.split(':'))), own = (k) => p.text[k] !== before.text[k] && (p.text[k] || before.text[k] !== undefined);
+function inTemplate(p, chosen, program) {
+  const before = starter(p.template, p.kind), next = clean(starter(...chosen.split(':'))), own = (k) => (p.text[k] !== before.text[k] && (p.text[k] || before.text[k] !== undefined)) || (p.text[k] && isTheirs(p, program, k));
   // The example lines around a title only suit the example title.
   if (own('title') && !['leaders', 'wishes'].includes(next.template)) next.text.kicker = next.text.subtitle = '';
   for (const k of Object.keys(FIELDS)) if (own(k)) next.text[k] = p.text[k];
+  if (namesOf(p, program) === 'both') nameOn(next, program); // the other one may suit this template's title better
   const sameGuests = JSON.stringify(p.guests.map((g) => [g.name, g.role, g.photo])) === JSON.stringify(before.guests.map((g) => [g.name, g.role, null]));
   return { ...next, size: p.size, logos: p.logos, pics: p.pics, qr: p.qr, extra: p.extra, main: p.main, crop: p.crop, guests: sameGuests ? next.guests : p.guests };
 }
@@ -171,22 +193,34 @@ const thumbOf = async (p) => {
 const bodyOf = async (p, name, program_id) => ({ name, program_id, data: p, images: usedImages(p), thumb: await thumbOf(p) });
 
 // Draws the poster each template would make, one after another so the screen stays usable meanwhile.
-async function drawSamples(root, make) {
+async function drawSamples(root, make, now) {
   for (const c of root.querySelectorAll('canvas[data-sample]')) {
     const p = await make(c.dataset.sample), images = await pictures(p);
     await fontsFor(p);
-    if (!c.isConnected) return;
+    if (!c.isConnected || !now()) return;
     render(c, p, images, 360);
     await new Promise((r) => setTimeout(r));
   }
 }
 const sampleButtons = (now) => `<div class="posters">${Object.entries(TEMPLATES).flatMap(([id, t]) => (t.kinds ? Object.entries(t.kinds).map(([k, label]) => [`${id}:${k}`, label, k === 'wishes' ? 'Weddings, congratulations' : k === 'condolence' ? 'When someone has passed away' : 'Days to remember']) : [[id, t.name, t.about]])).map(([key, name, about]) =>
   `<button data-template="${key}"${key === now ? ' aria-current="true"' : ''}><canvas data-sample="${key}" width="360" height="450" aria-hidden="true"></canvas><b>${name}</b><small>${about}</small></button>`).join('')}</div>`;
-const pickTemplate = (title, note, make, { now, upload, link } = {}) => K.dialog(`${K.dialogHead(title, note)}${upload ? `<div class="line ways"><label class="btn wide">${K.icon('upload')}Upload a finished poster<input type="file" accept="image/*" multiple></label>${link ? `<button class="btn wide" data-link>${K.icon('link')}Add an Instagram, Facebook or other link</button>` : ''}</div>` : ''}${sampleButtons(now)}`, (d, close) => {
+// The program's own name in Malayalam, asked for where it is first missed.
+const askMalayalam = (g) => K.dialog(`${K.dialogHead('Name in Malayalam', g.name)}<form class="grid2"><label class="field wide">Name<input name="name_ml" lang="ml" maxlength="200" required></label><p class="error wide" role="alert"></p><div class="actions wide"><button class="btn primary">Save</button></div></form>`,
+  (d, close) => K.onSubmit(d.querySelector('form'), async (f) => {
+    g.name_ml = (await K.api('PUT', `/programs/${g.id}`, { name: g.name, date: g.date, alt_date: g.alt_date, name_ml: f.name_ml })).name_ml;
+    close();
+  }));
+const langButtons = (now) => Object.entries(LANGS).map(([k, label]) => `<button type="button" data-lang="${k}" aria-pressed="${k === now}"${k === 'ml' ? ' lang="ml"' : ''}>${label}</button>`).join('');
+// Resolves to the template; with lang, to that and which of the program's names to use.
+const pickTemplate = (title, note, make, { now, upload, link, lang, unnamed } = {}) => K.dialog(`${K.dialogHead(title, note)}${upload ? `<div class="line ways"><label class="btn wide">${K.icon('upload')}Upload a finished poster<input type="file" accept="image/*" multiple></label>${link ? `<button class="btn wide" data-link>${K.icon('link')}Add an Instagram, Facebook or other link</button>` : ''}</div>` : ''}${lang ? `<div class="switch langs" role="group" aria-label="Name on the poster">${langButtons(lang)}</div>` : unnamed ? `<div class="line ways"><button class="btn wide" data-name>${K.icon('plus')}Add its name in Malayalam</button></div>` : ''}${sampleButtons(now)}`, (d, close) => {
   if (upload) d.querySelector('[type=file]').onchange = (e) => { if (e.target.files.length) close([...e.target.files]); };
   if (link) d.querySelector('[data-link]').onclick = () => close('link');
-  d.querySelector('.posters').onclick = (e) => { const b = e.target.closest('[data-template]'); if (b) close(b.dataset.template); };
-  drawSamples(d, make);
+  d.querySelector('.posters').onclick = (e) => { const b = e.target.closest('[data-template]'); if (b) close(lang ? { template: b.dataset.template, lang } : b.dataset.template); };
+  if (unnamed && !lang) d.querySelector('[data-name]').onclick = () => close('name');
+  let run = 0;
+  const draw = () => { const mine = ++run; drawSamples(d, (key) => make(key, lang), () => mine === run); };
+  if (lang) d.querySelector('.langs').onclick = (e) => { const b = e.target.closest('[data-lang]'); if (b && b.dataset.lang !== lang) { lang = b.dataset.lang; b.parentNode.innerHTML = langButtons(lang); draw(); } };
+  draw();
 }, 'large');
 
 const pickProgram = (programs, note, must) => K.dialog(`${K.dialogHead('Which program is it for?', note)}
@@ -323,15 +357,16 @@ export async function list(kit, id, current) {
     const from = program || (programs.length ? (await pickProgram(programs))?.id : 0);
     if (from === undefined) return;
     const its = programs.find((g) => g.id === from), asked = its ? K.api('GET', `/posters/program/${from}`) : Promise.resolve(null), known = asked.catch(() => null);
-    const chosen = await pickTemplate('Add poster', its ? `For ${its.name}. Choose a template, or bring one you already have.` : 'Choose a template, or bring one you already have.', async (key) => begin(key, await known), { upload: true, link: its?.links });
+    const chosen = await pickTemplate('Add poster', its ? `For ${its.name}. Choose a template, or bring one you already have.` : 'Choose a template, or bring one you already have.', async (key, lang) => begin(key, await known, lang), { upload: true, link: its?.links, lang: its?.name_ml && 'both', unnamed: its?.level === 'write' });
     if (!chosen) return;
+    if (chosen === 'name') { await askMalayalam(its); return current() && make(from); }
     if (chosen === 'link') {
       if ((await addLink(its)) && current()) { K.toast('Link added'); K.visitHash(`#/posters/${from}`); }
       return;
     }
     if (Array.isArray(chosen)) return upload(chosen, from || null);
     try {
-      const info = await asked, p = begin(chosen, info), name = info?.name || TEMPLATES[p.template].kinds?.[p.kind] || TEMPLATES[p.template].name;
+      const info = await asked, p = begin(chosen.template || chosen, info, chosen.lang), name = info?.name || TEMPLATES[p.template].kinds?.[p.kind] || TEMPLATES[p.template].name;
       const { id } = await K.api('POST', '/posters', await bodyOf(p, name, from || null));
       K.visitHash(`#/poster/${id}`);
     } catch (e) { K.toast(e.message); }
@@ -394,7 +429,7 @@ export async function editor(kit, id, current) {
   let tab = K.recall('poster-tab')?.tab || 'text', sel = null, hits = [], images = {}, styling = null, tuning = null;
   const past = [], kept = new Set(usedImages(p)); // photos taken off stay on the server while this is open, so Undo can bring them back
 
-  const opens = () => sees(all.programs.find((g) => g.id === program)), home = () => (opens() ? `#/posters/${program}` : '#/posters'), forName = () => all.programs.find((g) => g.id === program)?.name;
+  const its = () => all.programs.find((g) => g.id === program), opens = () => sees(its()), home = () => (opens() ? `#/posters/${program}` : '#/posters'), forName = () => all.programs.find((g) => g.id === program)?.name;
   K.frame(opens() ? 'programs' : 'posters', `<div class="editor"><div class="stage"><div class="head"><a class="back" id="home" href="${home()}">${icon('back')}Posters</a>
       <button class="btn square" id="undo" aria-label="Undo" disabled>${icon('undo')}</button><button class="btn square" id="more" aria-label="More">${icon('more')}</button><button class="btn primary" id="get">Download</button></div>
       <div class="canvas"><div id="board" tabindex="0" role="img" aria-label="The poster. Tap something on it to change it, drag it to move it."><canvas></canvas><div id="sel" hidden></div></div></div>
@@ -496,7 +531,7 @@ export async function editor(kit, id, current) {
   const input = (path, value, label, long) => (long ? `<textarea data-path="${path}" rows="2" aria-label="${label}">${esc(value)}</textarea>` : `<input data-path="${path}" value="${esc(value)}" aria-label="${label}">`);
 
   const TABS = {
-    text: ['Text', () => `${fieldsOf(p).map((k) => block(k, FIELDS[k], input(`text.${k}`, p.text[k], FIELDS[k], LONG.includes(k)) + (k === 'title' ? `<div class="switch" role="group" aria-label="Title style">${[['', 'Normal'], ['1', 'Stacked block']].map(([v, label]) => `<button type="button" data-stack="${v}" aria-pressed="${p.stack === !!v}">${label}</button>`).join('')}</div>` : ''))).join('')}
+    text: ['Text', () => `${its()?.name_ml && p.template !== 'wishes' ? `<div class="part"><h3>Program's name</h3><div class="switch" role="group" aria-label="Program's name">${langButtons(namesOf(p, its()))}</div></div>` : ''}${fieldsOf(p).map((k) => block(k, FIELDS[k], input(`text.${k}`, p.text[k], FIELDS[k], LONG.includes(k)) + (k === 'title' ? `<div class="switch" role="group" aria-label="Title style">${[['', 'Normal'], ['1', 'Stacked block']].map(([v, label]) => `<button type="button" data-stack="${v}" aria-pressed="${p.stack === !!v}">${label}</button>`).join('')}</div>` : ''))).join('')}
       ${p.extra.map((e, i) => block(`extra:${i}`, 'Extra text', input(`extra.${i}.text`, e.text, 'Extra text', true))).join('')}
       <button class="btn" type="button" data-addextra>${icon('plus')}Add text</button>`],
     guests: ['Guests', () => `${p.guests.map((g, i) => `<div class="part" data-part="guest:${i}"><div class="line"><span class="grow">${TEMPLATES[p.template].name === 'Speaker spotlight' && i ? 'Not shown on this template' : `Guest ${i + 1}`}</span>${i ? `<button class="link" type="button" data-upguest="${i}">Move up</button>` : ''}<button class="link" type="button" data-unguest="${i}">Remove</button></div>
@@ -668,6 +703,7 @@ export async function editor(kit, id, current) {
     });
     else if (d.adjust) { tuning = tuning === d.adjust ? null : d.adjust; drawPanel(); }
     else if (d.untune) redo((q) => { q.items = q.items.map((i) => (i.kind === d.untune ? newItem(i.kind) : i)); });
+    else if (d.lang) redo((q) => nameOn(q, its(), d.lang));
     else if ('stack' in d) redo((q) => { q.stack = !!d.stack; });
     else if (d.unpic) { sel = null; redo((q) => { const at = Number(d.unpic), n = q.pics.length; q.pics.splice(at, 1); for (let j = at; j < n; j++) { const next = q.look[`pic:${j + 1}`]; if (next) q.look[`pic:${j}`] = next; else delete q.look[`pic:${j}`]; } }); }
     else if ('piclogo' in d) {
@@ -684,10 +720,10 @@ export async function editor(kit, id, current) {
       try { await K.api('DELETE', `/poster-images/${l}`); logos = logos.filter((x) => x.id !== l); loaded.delete(l); if (current()) redo((q) => { q.logos = q.logos.filter((x) => x !== l); }); } catch (err) { K.toast(err.message); }
     } else if ('straight' in d) redo((q) => { for (const l of Object.values(q.look)) { delete l.x; delete l.y; } });
     else if ('retemplate' in d) {
-      const chosen = await pickTemplate('Change template', 'Your words, guests, photos and logos stay.', async (key) => inTemplate(p, key), { now: p.kind ? `${p.template}:${p.kind}` : p.template });
+      const chosen = await pickTemplate('Change template', 'Your words, guests, photos and logos stay.', async (key) => inTemplate(p, key, its()), { now: p.kind ? `${p.template}:${p.kind}` : p.template });
       if (!chosen || !current()) return;
       sel = styling = null;
-      redo((q) => { const next = inTemplate(q, chosen); Object.assign(q, next); if (next.kind === undefined) delete q.kind; });
+      redo((q) => { const next = inTemplate(q, chosen, its()); Object.assign(q, next); if (next.kind === undefined) delete q.kind; });
     }
   });
   $('#undo').onclick = () => { if (!past.length) return; p = JSON.parse(past.pop()); last.key = null; $('#undo').disabled = !past.length; sel = styling = null; drawPanel(); touched(); };
@@ -702,10 +738,11 @@ export async function editor(kit, id, current) {
       } else if (todo === 'program') {
         const g = await pickProgram(all.programs);
         if (!g) return;
-        program = g.id || null; title(); touched();
+        const named = namesOf(p, its());
+        program = g.id || null; title(); drawPanel(); touched();
         if (!program || !(await K.dialog(`<h2>Put its details on the poster?</h2><p>The title, date, time and guests are replaced with those of ${esc(forName())}.</p><div class="actions"><button class="btn" data-close>Keep my words</button><button class="btn primary" data-yes>Put them on</button></div>`, (d, close) => { d.querySelector('[data-yes]').onclick = () => close(true); }))) return;
         const info = await K.api('GET', `/posters/program/${program}`);
-        redo((q) => { const had = q.guests, line = { kicker: q.text.kicker, subtitle: q.text.subtitle }; fill(q, info); Object.assign(q.text, line); q.guests = q.guests.map((x) => had.find((h) => h.name === x.name) || x); });
+        redo((q) => { const had = q.guests, line = { kicker: q.text.kicker, ...(!info.name_ml && !named && { subtitle: q.text.subtitle }) }; fill(q, info, named); Object.assign(q.text, line); q.guests = q.guests.map((x) => had.find((h) => h.name === x.name) || x); });
       } else if (todo === 'copy') {
         await flush(); await saving;
         const { id: copy } = await K.api('POST', '/posters', await bodyOf(p, `${name} (copy)`, program));
@@ -719,7 +756,7 @@ export async function editor(kit, id, current) {
   };
 
   $('#get').onclick = () => {
-    const first = starter(p.template, p.kind), left = [...fieldsOf(p).filter((k) => ['title', 'date', 'time', 'place'].includes(k) && !look(k).off && p.text[k] && p.text[k] === first.text[k]).map((k) => p.text[k].replace(/\n/g, ' ')), ...(p.guests.some((g) => g.name === 'Name') ? ['Name'] : [])];
+    const first = starter(p.template, p.kind), left = [...fieldsOf(p).filter((k) => ['title', 'date', 'time', 'place'].includes(k) && !look(k).off && p.text[k] && p.text[k] === first.text[k] && !isTheirs(p, its(), k)).map((k) => p.text[k].replace(/\n/g, ' ')), ...(p.guests.some((g) => g.name === 'Name') ? ['Name'] : [])];
     let size = p.size, type = 'jpeg';
     return K.dialog(`${K.dialogHead('Download')}${left.length ? `<p class="notice small"><span><b>Still example words:</b> ${esc(left.join(', '))}</span></p>` : ''}
       <div class="getting"><canvas></canvas><div><h3>Size</h3><div class="choices" data-sizes></div><h3>File</h3><div class="switch" data-types></div></div></div>

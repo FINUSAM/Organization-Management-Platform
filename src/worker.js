@@ -520,7 +520,7 @@ route('DELETE', '/units/:id', 'area', async ({ db, user, ids }) => {
 // The term a new program counts in. During a handover there is none; it then joins the next one when that starts.
 const RUNNING_TERM = (area) => `(SELECT id FROM terms WHERE area_id = ${area} AND ended_on IS NULL)`;
 
-const PROGRAM = `g.id, g.area_id, g.unit, g.name, g.date, g.alt_date, g.plan_note, g.ended_at, g.planned, g.dropped_at, g.drop_reason, g.term_id, g.group_id, (SELECT name FROM people_groups WHERE id = g.group_id) AS group_name,
+const PROGRAM = `g.id, g.area_id, g.unit, g.name, g.name_ml, g.date, g.alt_date, g.plan_note, g.ended_at, g.planned, g.dropped_at, g.drop_reason, g.term_id, g.group_id, (SELECT name FROM people_groups WHERE id = g.group_id) AS group_name,
   (SELECT json_group_array(json_object('id', m.id, 'from_date', m.from_date, 'from_alt', m.from_alt, 'to_date', m.to_date, 'to_alt', m.to_alt, 'reason', m.reason, 'at', m.at,
     'by_name', (SELECT name FROM people WHERE id = m.by_id))) FROM (SELECT * FROM program_moves WHERE program_id = g.id ORDER BY id) m) AS moves`;
 // place is who it is for: a unit, the area, or all areas. level is what the one asking may do with it (see levelOf).
@@ -572,8 +572,8 @@ route('GET', '/programs', 'programs', async ({ db, user }) => {
 
 route('POST', '/programs', 'programs.create', async ({ db, user, body }) => {
   const name = programName(body), place = await readPlace(db, user, body);
-  const { id } = await db.prepare(`INSERT INTO programs (name, date, alt_date, plan_note, planned, area_id, unit, group_id, term_id) VALUES (?, ?, ?, ?, ?, ?6, ?7, ?8, ${RUNNING_TERM('?6')}) RETURNING id`)
-    .bind(name, ...readDates(body), text(body.plan_note, 500), body.planned ? 1 : 0, ...place).first();
+  const { id } = await db.prepare(`INSERT INTO programs (name, date, alt_date, plan_note, planned, area_id, unit, group_id, name_ml, term_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ${RUNNING_TERM('?6')}) RETURNING id`)
+    .bind(name, ...readDates(body), text(body.plan_note, 500), body.planned ? 1 : 0, ...place, text(body.name_ml)).first();
   return json(await findProgram(db, user, id), 201);
 });
 
@@ -581,8 +581,8 @@ route('POST', '/programs', 'programs.create', async ({ db, user, body }) => {
 route('PUT', '/programs/:id', 'program.write', async ({ db, user, body, ids, program }) => {
   const [name, dates, before, place] = [programName(body), readDates(body), await findProgram(db, user, ids[0]), await readPlace(db, user, body, program)];
   await db.batch([
-    db.prepare(`UPDATE programs SET name = ?1, date = ?2, alt_date = ?3, plan_note = ?4, term_id = CASE WHEN area_id IS ?5 THEN term_id ELSE ${RUNNING_TERM('?5')} END, area_id = ?5, unit = ?6, group_id = ?7 WHERE id = ?8`)
-      .bind(name, ...dates, 'plan_note' in body ? text(body.plan_note, 500) : before.plan_note, ...place, ids[0]),
+    db.prepare(`UPDATE programs SET name = ?1, date = ?2, alt_date = ?3, plan_note = ?4, term_id = CASE WHEN area_id IS ?5 THEN term_id ELSE ${RUNNING_TERM('?5')} END, area_id = ?5, unit = ?6, group_id = ?7, name_ml = ?9 WHERE id = ?8`)
+      .bind(name, ...dates, 'plan_note' in body ? text(body.plan_note, 500) : before.plan_note, ...place, ids[0], 'name_ml' in body ? text(body.name_ml) : before.name_ml),
     ...(body.correction ? [] : moveOf(db, user, before, dates, body.reason)),
   ]);
   return json(await findProgram(db, user, ids[0]));
@@ -898,7 +898,7 @@ const withLink = (l) => ({ ...l, ...linkOf(l.url) });
 route('GET', '/posters', 'posters', async ({ db, user }) => {
   const [posters, programs, logos, links] = await db.batch([
     db.prepare(`SELECT ${POSTER} FROM posters p WHERE ${posterScope(user, 'p')} ORDER BY p.updated_at DESC, p.id DESC`),
-    db.prepare('SELECT id, name, date, alt_date, planned, ended_at, dropped_at, area_id, unit, group_id, (SELECT name FROM people_groups WHERE id = group_id) AS group_name FROM programs WHERE area_id = ? OR area_id IS NULL ORDER BY date IS NULL, date DESC, id DESC').bind(user.area.id),
+    db.prepare('SELECT id, name, name_ml, date, alt_date, planned, ended_at, dropped_at, area_id, unit, group_id, (SELECT name FROM people_groups WHERE id = group_id) AS group_name FROM programs WHERE area_id = ? OR area_id IS NULL ORDER BY date IS NULL, date DESC, id DESC').bind(user.area.id),
     db.prepare("SELECT id, name FROM poster_images WHERE kind = 'logo' AND area_id = ? ORDER BY id").bind(user.area.id),
     db.prepare(`SELECT ${LINK} FROM program_links l JOIN programs g ON g.id = l.program_id WHERE g.area_id = ? OR g.area_id IS NULL ORDER BY l.id DESC`).bind(user.area.id),
   ]);
@@ -911,7 +911,7 @@ route('GET', '/posters/program/:id', 'posters', async ({ db, user, ids }) => {
   const place = await findPlace(db, ids[0]);
   if (!place || !postersFor(user, place)) fail(404, 'That program no longer exists.');
   const g = await findProgram(db, user, ids[0]);
-  return json({ id: g.id, name: g.name, date: g.date, agenda: (await agenda(db, g.id)).map(({ start_time, title, lead }) => ({ start_time, title, lead })) });
+  return json({ id: g.id, name: g.name, name_ml: g.name_ml, date: g.date, agenda: (await agenda(db, g.id)).map(({ start_time, title, lead }) => ({ start_time, title, lead })) });
 });
 
 route('GET', '/posters/:id', 'posters', async ({ db, user, ids }) => json(await findPoster(db, user, ids[0])));

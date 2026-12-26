@@ -33,15 +33,15 @@ export function exampleArea(area, last, now) {
 
   // Programs are found again by name, as their ids are only known once they are in.
   add('programs', [
-    { name: 'Family gathering', date: day(-20), ended_at: at(-19) },
-    { name: 'Area meet', date: day(6), plan_note: 'Everyone in the area' },
+    { name: 'Family gathering', name_ml: 'കുടുംബ സംഗമം', date: day(-20), ended_at: at(-19) },
+    { name: 'Area meet', name_ml: 'ഏരിയ സംഗമം', date: day(6), plan_note: 'Everyone in the area' },
     { name: 'Study circle', date: day(3), unit: 'Purathur' },
     { name: 'Sports evening', date: day(-9), unit: 'Triprangode', ended_at: at(-8) },
     { name: 'House visits', date: day(17), unit: 'Vettom', planned: 1 },
     { name: 'Night camp', date: day(30), alt_date: day(31), planned: 1, plan_note: 'Settle the place first' },
     { name: 'Leaders planning meet', date: day(-2), planned: 1 },
     { name: 'Book fair', date: day(75).slice(0, 7), planned: 1 },
-  ].map((g) => ({ area_id: area, planned: 0, ...g })), ['name', 'area_id', 'unit', 'date', 'alt_date', 'plan_note', 'planned', 'ended_at']);
+  ].map((g) => ({ area_id: area, planned: 0, ...g })), ['name', 'name_ml', 'area_id', 'unit', 'date', 'alt_date', 'plan_note', 'planned', 'ended_at']);
   add('programs', [{ name: 'Samithi meeting', date: day(4), area_id: area, planned: 0 }, { name: 'AP AS AJS meeting', date: day(1), area_id: area, planned: 0 }]);
   for (const name of Object.keys(groups)) out.push([`UPDATE programs SET group_id = ${group(name)} WHERE area_id = ? AND name = ?`, [area, `${name} meeting`]]);
   const program = (name) => `(SELECT id FROM programs WHERE area_id = ${Number(area)} AND name = '${name}')`;

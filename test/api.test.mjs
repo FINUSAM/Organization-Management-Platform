@@ -220,6 +220,13 @@ try {
     await admin('POST', `/programs/${g.id}/log`, { person_ids: [57], kind: 'coming' });
     assert.equal((await admin('GET', '/people/57/history')).data.find((h) => h.id === g.id).status, 'coming');
     assert.equal((await admin('PUT', `/programs/${g.id}`, { name: 'T2', date: '' })).data.date, null);
+    // Its name in Malayalam stays unless something else is sent for it.
+    const other = '\u0d38\u0d02\u0d17\u0d2e\u0d02', named = (b) => admin('PUT', `/programs/${g.id}`, { name: 'T2', date: '', ...b }).then((r) => r.data.name_ml);
+    assert.equal(g.name_ml, null);
+    assert.deepEqual([await named({ name_ml: ` ${other} ` }), await named({}), (await admin('GET', `/posters/program/${g.id}`)).data.name_ml, await named({ name_ml: '' })], [other, other, other, null]);
+    const made = (await admin('POST', '/programs', { name: 'T3', name_ml: other, planned: true })).data;
+    assert.deepEqual([made.name, made.name_ml, made.planned, made.place], ['T3', other, 1, 'area']);
+    await admin('DELETE', `/programs/${made.id}`);
     assert.equal((await admin('DELETE', `/programs/${g.id}`)).status, 200);
     assert.equal((await admin('GET', `/programs/${g.id}`)).status, 404);
     assert.equal((await admin('GET', '/programs/1')).data.entries.length, 175);

@@ -288,6 +288,7 @@ class Sheet {
     if (key === 'title' && this.p.stack) return this.stacked(key, words, x, y, w, h, o);
     if (o.upper) words = words.toUpperCase();
     const look = this.p.look?.[key] || {}, grow = look.size || 1, align = look.align || o.align || 'left', g = this.x;
+    if (look.bold) o = { ...o, bold: true };
     const f = this.fit(words, w, h * Math.max(1, grow), (o.size || 40) * grow, o), top = o.va === 'middle' ? y + (h - f.h) / 2 : o.va === 'bottom' ? y + h - f.h : y;
     const tx = align === 'center' ? x + w / 2 : align === 'right' ? x + w : x, color = look.color || o.color || this.c.ink2;
     g.save();

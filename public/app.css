@@ -172,6 +172,7 @@ button.over { width: 100%; border: 0; border-top: 1px solid var(--line); backgro
 .programs { display: grid; }
 .program { display: grid; gap: .8rem; padding: 1.15rem 0; border-bottom: 1px solid var(--line); text-decoration: none; }
 .program h2 { font-size: 1.2rem; text-wrap: balance; }
+.other { font-weight: 600; line-height: 1.5; text-wrap: balance; }
 .figures { display: none; }
 .breakdown { display: flex; flex-wrap: wrap; gap: .25rem 1rem; font-size: .9rem; }
 .breakdown span { display: inline-flex; align-items: center; gap: .4rem; }

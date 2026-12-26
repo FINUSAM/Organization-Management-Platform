@@ -10,7 +10,7 @@ It is built for phones first, with a larger layout on desktop, and runs on Cloud
 - **People** — one register of members with unit, type, tier, phone and notes. Search, filter, sort and export it.
 - **Groups** — name a group of people, such as a committee, and make a program for that group only. Someone can be in several groups.
 - **Logins and access** — members sign in with their phone number and a password. Each login gets a role, such as area admin or unit manager. Saving one gives a message with the link, username and password, ready to send.
-- **Programs** — create a program for the whole area, one unit or one group, and everyone it is for is added to it automatically. A program goes from planned, to running, to ended.
+- **Programs** — create a program for the whole area, one unit or one group, and everyone it is for is added to it automatically. It can have a second name in Malayalam. A program goes from planned, to running, to ended.
 - **Schedule** — list what you plan to do, with a date (or two possible dates) and a note for each. When the day has passed the app asks what happened: done, date changed or not done. The original date and the reason are kept.
 - **Calendar** — a year view of past, current and planned programs. Plan one ahead on a day, or just in a month.
 - **Terms** — start a term when new leaders take over, and end it when it is over. See [Terms and handover](#terms-and-handover).
@@ -21,7 +21,7 @@ It is built for phones first, with a larger layout on desktop, and runs on Cloud
 - **Tasks** — list what has to be done for a program, such as launching its poster. Each task has someone responsible and a day to follow it up: a date, or some days before the program, which moves along with it. See what is late, due today or coming up across all programs, ask whoever is responsible on WhatsApp, and record "done" or "not yet" in one tap.
 - **Agenda** — list what happens in a program, in order, with the time and who does it.
 - **Report and photos** — end a program when it is over, then submit its report and add photos.
-- **Posters** — make a poster from one of 13 templates, for a program (every template is shown with its name, date, time and guests already on it) or on its own. Change the words, colors, fonts, photos, background, background items, logos and size, then download or share it. Posters made in another app can be uploaded and kept with the rest, and so can links to posts on Instagram, Facebook and elsewhere, shown with a preview. See [Posters](#posters).
+- **Posters** — make a poster from one of 13 templates, for a program (every template is shown with its name, in English, Malayalam or both, and its date, time and guests already on it) or on its own. Change the words, colors, fonts, photos, background, background items, logos and size, then download or share it. Posters made in another app can be uploaded and kept with the rest, and so can links to posts on Instagram, Facebook and elsewhere, shown with a preview. See [Posters](#posters).
 - **Works offline** — keep working without a connection; changes are sent when it is back. See [Working offline](#working-offline).
 - **Overview** — live counts of members by unit, type, tier and status.
 - **Test area** — an area with made-up people and programs, for trying things without touching the real ones.

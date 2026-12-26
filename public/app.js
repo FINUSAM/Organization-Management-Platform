@@ -843,6 +843,8 @@ const dateKey = (g) => (g.date ? g.date.padEnd(10, '~') : '~');
 const byDate = (a, b) => dateKey(a).localeCompare(dateKey(b)) || a.id - b.id;
 // Where a program opens: once it is over, on its report.
 const homeOf = (g) => `#/${stageOf(g) === 'ended' && inside(g) ? 'report' : 'program'}/${g.id}`;
+// Its other name, under the first.
+const inMalayalam = (g) => (g.name_ml ? `<p class="other" lang="ml">${esc(g.name_ml)}</p>` : '');
 // One program on one line: when it is, and what matters at its stage.
 const programLine = (g) => {
   const stage = stageOf(g);
@@ -859,7 +861,7 @@ async function programsScreen(_, current) {
   const places = placePicker(all, () => go()), programs = all.filter(places.has), term = openTerm(terms);
   const items = programs.filter((g) => stageOf(g) === 'running').map((g) => {
     const counts = Object.fromEntries(STATUS_ORDER.map((s) => [s, g.counts[s] || 0]));
-    return `<a class="program" href="#/program/${g.id}"><div><h2>${esc(g.name)}</h2><p class="muted">${[esc(placeLabel(g)), showDate(g.date)].filter(Boolean).join(' · ')}</p></div>${bar(counts)}
+    return `<a class="program" href="#/program/${g.id}"><div><h2>${esc(g.name)}</h2>${inMalayalam(g)}<p class="muted">${[esc(placeLabel(g)), showDate(g.date)].filter(Boolean).join(' · ')}</p></div>${bar(counts)}
       <div class="breakdown">${STATUS_ORDER.filter((s) => counts[s]).map((s) => `<span class="k-${s}"><span class="dot"></span>${counts[s]} ${STATUS[s].toLowerCase()}</span>`).join('')}</div>
       <div class="figures">${STATUS_ORDER.map((s) => `<div class="stat k-${s}"><b>${counts[s]}</b><span><span class="dot"></span>${STATUS[s]}</span></div>`).join('')}</div>
       <p class="small muted">${g.assigned} of ${g.total} assigned to a caller</p></a>`;
@@ -1230,6 +1232,7 @@ async function programForm(p, start = {}) {
   const g = p || { date: start.date }, change = p?.date ? `<label class="check wide" data-fix hidden><input type="checkbox" name="correction"><span>The old date was a mistake<small>Then this is not recorded as a change of date.</small></span></label>` : '';
   return dialog(`${dialogHead(p ? 'Edit program' : start.planned ? 'Plan program' : 'New program')}<form class="grid2">
     <label class="field wide">Name<input name="name" value="${esc(p?.name)}" required maxlength="200"></label>
+    <label class="field wide">Name in Malayalam (optional)<input name="name_ml" lang="ml" value="${esc(p?.name_ml)}" maxlength="200"></label>
     ${asks ? `<label class="field wide">Who is it for?<select name="for">${forWhom(p ? placeKey(p) : recall('place')?.key)}</select></label>` : ''}
     ${dateFields(g)}${change}
     <label class="field wide">Note (optional)<input name="plan_note" value="${esc(p?.plan_note)}" maxlength="500"></label>
@@ -1252,7 +1255,7 @@ async function programForm(p, start = {}) {
     if (change) form.addEventListener('input', () => { const now = readDateFields(Object.fromEntries(new FormData(form))); $('[data-fix]', d).hidden = now.date === p.date && (now.alt_date || null) === p.alt_date; });
     form.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.matches('input')) another = false; });
     onSubmit(form, async (f) => {
-      const saved = await api(p ? 'PUT' : 'POST', p ? `/programs/${p.id}` : '/programs', { name: f.name, ...readDateFields(f), plan_note: f.plan_note, ...(f.for && (f.for.startsWith('group ') ? { group_id: Number(f.for.slice(6)) } : { place: f.for.split(' ')[0], unit: f.for.slice(5) })), ...(p ? { correction: !!f.correction } : { planned: !!f.planned }) });
+      const saved = await api(p ? 'PUT' : 'POST', p ? `/programs/${p.id}` : '/programs', { name: f.name, name_ml: f.name_ml, ...readDateFields(f), plan_note: f.plan_note, ...(f.for && (f.for.startsWith('group ') ? { group_id: Number(f.for.slice(6)) } : { place: f.for.split(' ')[0], unit: f.for.slice(5) })), ...(p ? { correction: !!f.correction } : { planned: !!f.planned }) });
       if (!another) return close(saved);
       start.added(saved);
       toast(`${saved.name} added`);
@@ -1462,7 +1465,7 @@ function followSheet(ctx, queue, first, reached, instant) {
 
 const programWhen = (g) => `${placeLabel(g) ? esc(placeLabel(g)) + ' · ' : ''}${dates(g)}${stageOf(g) === 'running' ? '' : ` · ${STAGE[stageOf(g)]}`}`;
 // The top of each of a program's pages: its name and date, the page's own button, and the switch between pages.
-const programHead = (program, page, action = '') => `<div><a class="back" href="#/programs">${icon('back')}Programs</a><div class="head"><div><h1>${esc(program.name)}</h1><p class="muted" id="when">${programWhen(program)}</p></div>
+const programHead = (program, page, action = '') => `<div><a class="back" href="#/programs">${icon('back')}Programs</a><div class="head"><div><h1>${esc(program.name)}</h1>${inMalayalam(program)}<p class="muted" id="when">${programWhen(program)}</p></div>
       ${action}</div></div>
     <nav class="switch fit" aria-label="Program">${[['program', 'Follow-up'], inside(program) && ['team', 'Responsibilities'], ['agenda', 'Agenda'], inside(program) && ['report', 'Report'], can.posters() && ['posters', 'Posters']].filter(Boolean).map(([k, label]) => `<a href="#/${k}/${program.id}"${k === page ? ' aria-current="page"' : ''}>${label}</a>`).join('')}</nav>`;
 
