@@ -301,6 +301,25 @@ try {
     assert.equal((await anon('GET', '/programs/1/agenda')).status, 401);
     for (const x of (await admin('GET', '/programs/1/agenda')).data.items) await admin('DELETE', `/agenda/${x.id}`);
   });
+  await check('messages: a program keeps what WhatsApp opens with, and offers it to the next one', async () => {
+    const get = async (id = 1) => (await admin('GET', `/programs/${id}`)).data, put = (b, id = 1) => admin('PUT', `/programs/${id}/messages`, b);
+    const before = await get(); assert.deepEqual([before.message, before.reminder, before.starts_at, before.suggest], [null, null, null, undefined]);
+    assert.deepEqual((await put({ message: ' Salam {name},\ncome to {program} ', reminder: '' })).data, { message: 'Salam {name},\ncome to {program}', reminder: null });
+    assert.equal((await put({ message: 'x'.repeat(1200), reminder: 'See you, {name}' })).data.message.length, 1000);
+    await put({ message: 'Salam {name}', reminder: 'See you, {name}' });
+    // The time is that of the first item that has one, in the order of the agenda.
+    for (const b of [{ title: 'Arrive' }, { title: 'Start', start_time: '16:30' }, { title: 'Early note', start_time: '09:00' }]) await admin('POST', '/programs/1/agenda', b);
+    const now = await get(); assert.deepEqual([now.message, now.reminder, now.starts_at], ['Salam {name}', 'See you, {name}', '16:30']);
+    assert.ok((await admin('GET', '/programs')).data.some((g) => g.id === 1 && g.message === 'Salam {name}'));
+    assert.ok(Array.isArray((await admin('GET', '/my-calls')).data.programs));
+    const next = (await admin('POST', '/programs', { name: 'Next one', date: '' })).data.id;
+    assert.deepEqual((await get(next)).suggest, { name: now.name, message: 'Salam {name}', reminder: 'See you, {name}' });
+    await put({ message: 'Its own' }, next); assert.equal((await get(next)).suggest, undefined); assert.equal((await get()).suggest, undefined);
+    assert.equal((await put({}, 999)).status, 404); assert.equal((await anon('PUT', '/programs/1/messages', {})).status, 401);
+    await admin('DELETE', `/programs/${next}`);
+    assert.deepEqual((await put({ message: '', reminder: ' ' })).data, { message: null, reminder: null });
+    for (const x of (await admin('GET', '/programs/1/agenda')).data.items) await admin('DELETE', `/agenda/${x.id}`);
+  });
   await check('changes sent late: applied once, ordered by when they happened, clashes reported', async () => {
     const op = () => ({ 'X-Op': crypto.randomUUID() });
     const g = (await admin('POST', '/programs', { name: 'Late', date: '' })).data.id;
@@ -463,7 +482,7 @@ try {
       seen: [['GET', '/programs'], ['GET', '/terms'], ['GET', '/responsibilities']],
       program: (id) => [['GET', `/programs/${id}`], ['GET', `/programs/${id}/team`], ['GET', `/programs/${id}/agenda`], ['GET', `/programs/${id}/report`],
         ['PUT', `/programs/${id}`, {}], ['PUT', `/programs/${id}/stage`, {}], ['DELETE', `/programs/${id}/moves/9999`], ['PUT', `/programs/${id}/entries`, {}], ['PUT', `/programs/${id}/report`, {}], ['POST', `/programs/${id}/photos`, {}],
-        ['PUT', `/programs/${id}/team`, {}], ['PUT', `/programs/${id}/needed`, {}], ['POST', `/programs/${id}/agenda`, {}], ['PUT', `/programs/${id}/agenda/order`, {}],
+        ['PUT', `/programs/${id}/team`, {}], ['PUT', `/programs/${id}/needed`, {}], ['PUT', `/programs/${id}/messages`, {}], ['POST', `/programs/${id}/agenda`, {}], ['PUT', `/programs/${id}/agenda/order`, {}],
         ['POST', `/programs/${id}/log`, { person_ids: [93], kind: 'message' }], ['POST', `/programs/${id}/log`, { person_ids: [93], kind: 'attended' }]],
       items: [['GET', `/photos/${photo}/no`], ['PUT', `/agenda/${item}`, { title: 'Opening' }]],
     };

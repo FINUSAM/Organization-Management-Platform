@@ -1333,8 +1333,64 @@ function tapChip(chosen, key) {
 // Drops chosen statuses that have no chip any more, so nothing stays filtered out of sight.
 const prune = (chosen, counts, hideEmpty) => { for (const s of chosen) if (!counts[s] && (hideEmpty || s === 'due')) chosen.delete(s); };
 
-const contactButtons = (p) => p.phone
-  ? `<a class="btn" href="tel:${esc(p.phone)}" aria-label="Call ${esc(p.name)}">${icon('phone')}<span>Call</span></a><a class="btn" href="https://wa.me/${digits(p.phone)}" target="_blank" rel="noopener noreferrer" aria-label="WhatsApp ${esc(p.name)}">${icon('chat')}<span>WhatsApp</span></a>`
+// ---------- the message WhatsApp opens with ----------
+// A program's message is written once. The words in curly brackets fill themselves in for each person.
+const WORDS = [['name', 'Their name'], ['program', 'Program'], ['date', 'Date'], ['day', 'Day'], ['time', 'Time'], ['unit', 'Their unit'], ['me', 'Your name']];
+function wordsFor(p, g) {
+  const d = g.date?.length === 10 && new Date(g.date + 'T00:00:00');
+  return { name: p.name, unit: p.unit || '', me: me.name, program: g.name, time: timeText(g.starts_at),
+    date: d ? d.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' }) : '', day: d ? d.toLocaleDateString('en-GB', { weekday: 'long' }) : '' };
+}
+const fillMessage = (text, p, g) => { const w = wordsFor(p, g); return text.replace(/\{(\w+)\}/g, (all, k) => w[k.toLowerCase()] ?? all).replace(/[^\S\n]{2,}/g, ' ').replace(/ +([,.!?])/g, '$1').trim(); };
+// Those who have not answered get the message, those who said they are coming get the reminder, and the others an empty chat.
+const messageFor = (g, p, status) => { const text = SAID_YES.includes(status) ? g.reminder : OPEN.includes(status) ? g.message : ''; return text && p ? fillMessage(text, p, g) : ''; };
+
+// Writes a program's message and reminder, showing how they read for one person. Resolves to what was saved, or nothing.
+function messageDialog(g, sample) {
+  const one = sample || { name: me.name, unit: me.unit };
+  const box = (name, label, hint, rows) => `<label class="field wide">${label}<textarea name="${name}" maxlength="1000" rows="${rows}" placeholder="${esc(hint)}">${esc(g[name])}</textarea></label>`;
+  return dialog(`${dialogHead('WhatsApp message', g.name)}<form class="grid2 texts">
+    <p class="wide muted">Tapping WhatsApp for someone opens their chat with this typed in, ready to send. Left empty, the chat opens empty.</p>
+    ${g.suggest ? `<p class="wide"><button class="btn" type="button" data-suggest>Use the message from ${esc(g.suggest.name)}</button></p>` : ''}
+    ${box('message', 'Message, for those who have not answered yet', 'Such as: Assalamu alaikum {name}, {program} is on {day}, {date} at {time}. Will you come?', 5)}
+    ${box('reminder', 'Reminder, for those who said they are coming (optional)', 'Such as: Assalamu alaikum {name}, a reminder: {program} is on {day} at {time}.', 3)}
+    <div class="wide"><p class="muted small">Tap a word to add it. It fills itself in for each person.</p><div class="choices">${WORDS.map(([k, label]) => `<button class="chip" type="button" data-word="${k}">${label}</button>`).join('')}</div></div>
+    <div class="wide reads" hidden><h3>How it reads for ${esc(one.name)}</h3><div data-reads></div></div>
+    <p class="wide muted small" data-missing hidden></p>
+    <p class="error wide" role="alert"></p><div class="actions wide"><button class="btn" type="button" data-close>Cancel</button><button class="btn primary">Save</button></div></form>`, (d, close) => {
+    const form = $('form', d), known = wordsFor(one, g);
+    let last = form.message;
+    const reads = () => {
+      const both = [['Message', form.message.value.trim()], ['Reminder', form.reminder.value.trim()]].filter(([, text]) => text);
+      $('[data-reads]', d).innerHTML = both.map(([label, text]) => `${both.length > 1 || label === 'Reminder' ? `<p class="muted small">${label}</p>` : ''}<p class="bubble">${esc(fillMessage(text, one, g))}</p>`).join('');
+      $('.reads', d).hidden = !both.length;
+      const used = [...new Set(both.flatMap(([, text]) => [...text.matchAll(/\{(\w+)\}/g)].map((m) => m[1].toLowerCase())))];
+      const missing = [used.some((k) => ['date', 'day'].includes(k)) && !known.date && 'This program has no day yet, so the date and day are left out until it has one.',
+        used.includes('time') && !known.time && 'There is no time in the Agenda yet, so the time is left out until there is one.',
+        ...used.filter((k) => !(k in known)).map((k) => `{${k}} is not one of the words below, so it is sent just like that.`)].filter(Boolean);
+      $('[data-missing]', d).textContent = missing.join(' '); $('[data-missing]', d).hidden = !missing.length;
+    };
+    for (const on of ['focusin', 'pointerdown', 'input']) form.addEventListener(on, (e) => { if (e.target.matches('textarea')) last = e.target; });
+    form.addEventListener('input', reads);
+    $('.choices', d).onclick = (e) => {
+      const b = e.target.closest('[data-word]'); if (!b) return;
+      last.setRangeText(`{${b.dataset.word}}`, last.selectionStart, last.selectionEnd, 'end'); last.focus(); reads();
+    };
+    if (g.suggest) $('[data-suggest]', d).onclick = () => { form.message.value = g.suggest.message || ''; form.reminder.value = g.suggest.reminder || ''; reads(); };
+    reads();
+    onSubmit(form, async (f) => {
+      const r = await api('PUT', `/programs/${g.id}/messages`, { message: f.message, reminder: f.reminder });
+      Object.assign(g, r);
+      const kept = offline.saved(`/programs/${g.id}`); if (kept) offline.save(`/programs/${g.id}`, { ...kept, ...r });
+      toast(r.message || r.reminder ? 'Message saved' : 'Message removed');
+      close(r);
+    });
+  });
+}
+
+// text: what WhatsApp opens with.
+const contactButtons = (p, text = '') => p.phone
+  ? `<a class="btn" href="tel:${esc(p.phone)}" aria-label="Call ${esc(p.name)}">${icon('phone')}<span>Call</span></a><a class="btn" href="https://wa.me/${digits(p.phone)}${text ? `?text=${encodeURIComponent(text)}` : ''}" target="_blank" rel="noopener noreferrer" aria-label="WhatsApp ${esc(p.name)}">${icon('chat')}<span>WhatsApp</span></a>`
   : '<span class="muted small">No phone number</span>';
 
 function callBackChoices() {
@@ -1423,14 +1479,15 @@ function followSheet(ctx, queue, first, reached, instant) {
       if (!p) return close();
       remember('open', { hash: location.hash, program: ctx.program, person: pid });
       const e = ctx.entry(pid), events = ctx.events(pid), i = queue.indexOf(pid), next = ctx.person(queue[i + 1]);
-      const mine = ctx.mine(pid), edits = ctx.edits(pid), closed = !edits && (e.status === 'attended' || !mine);
+      const mine = ctx.mine(pid), edits = ctx.edits(pid), closed = !edits && (e.status === 'attended' || !mine), typed = ctx.message?.(pid) || '';
       sheet.innerHTML = `<header><div><h2>${esc(p.name)}</h2><p class="muted">${esc([p.unit, p.type, tierText(p)].filter(Boolean).join(' · '))}</p></div>
           <button class="btn square" type="button" data-close aria-label="Close">${icon('close')}</button></header>
-        ${mine || can.phones() ? `<div class="pair">${contactButtons(p)}</div>` : ''}
+        ${mine || can.phones() ? `<div class="pair">${contactButtons(p, typed)}</div>${typed && p.phone ? `<p class="muted small typed">WhatsApp opens with: ${esc(typed.length > 120 ? `${typed.slice(0, 120).trimEnd()}…` : typed)}</p>` : ''}` : ''}
         <div class="now">${state(e, events)}${trail(events)}</div>
         ${closed ? (mine ? '<p class="muted">Attendance is marked, so this can no longer be changed here.</p>' : '') : pad(e.status, edits)}
         <section><h3>So far</h3>${events.length ? `<ul class="log">${[...events].reverse().map((v) => logLine(v, !closed && (edits || v.by_id === me.id))).join('')}</ul>` : `<p class="muted">Nothing yet.${closed ? '' : ' Tap what happened and it is added here.'}</p>`}</section>
-        ${ctx.details || ctx.callerName ? `<div class="menu">${ctx.chooseCaller ? `<button data-do="chooseCaller"><span class="grow">Caller</span><span class="muted">${esc(ctx.callerName(pid) || 'Not assigned')}</span>${icon('next')}</button>` : ctx.callerName ? `<p><span class="grow">Caller</span><span class="muted">${esc(ctx.callerName(pid) || 'Not assigned')}</span></p>` : ''}
+        ${ctx.details || ctx.callerName || ctx.editMessage ? `<div class="menu">${ctx.chooseCaller ? `<button data-do="chooseCaller"><span class="grow">Caller</span><span class="muted">${esc(ctx.callerName(pid) || 'Not assigned')}</span>${icon('next')}</button>` : ctx.callerName ? `<p><span class="grow">Caller</span><span class="muted">${esc(ctx.callerName(pid) || 'Not assigned')}</span></p>` : ''}
+          ${ctx.editMessage ? `<button data-do="editMessage"><span class="grow">WhatsApp message</span><span class="muted">${ctx.editMessage.set() ? 'Set' : 'Not set'}</span>${icon('next')}</button>` : ''}
           ${ctx.details ? `<button data-do="details"><span class="grow">${can.logins() ? 'Details and login' : 'Details'}</span>${icon('next')}</button>` : ''}</div>` : ''}
         ${queue.length > 1 ? `<div class="step"><button class="btn square" data-go="-1" aria-label="Previous person"${i ? '' : ' disabled'}>${icon('back')}</button><span class="muted small num">${i + 1} of ${queue.length}</span>
           <button class="btn primary" data-go="1">${next ? `<span>Next: ${esc(next.name)}</span>${icon('next')}` : 'Done'}</button></div>` : ''}`;
@@ -1488,6 +1545,8 @@ async function programScreen(id, current) {
       for (const v of saved.events) events.get(v.person_id)?.push(v);
     },
     callerName: (pid) => nameOf(ctx.entry(pid).caller_id),
+    message: (pid) => messageFor(program, ctx.person(pid), ctx.entry(pid).status),
+    ...(mine && { editMessage: Object.assign((pid) => messageDialog(program, ctx.person(pid)), { set: () => !!(program.message || program.reminder) }) }),
     ...(follows && { chooseCaller: (pid) => chooseCaller([pid]) }),
     ...(can.people() && { details: (pid) => { const p = people.find((x) => x.id === pid); return p ? personForm(p) : toast('They have moved to another place, so their details are not here.'); } }),
   };
@@ -1628,9 +1687,10 @@ async function programScreen(id, current) {
   };
   if ($('#status')) $('#status').onclick = (e) => { const b = e.target.closest('[data-stage]'); if (b) moveTo(b.dataset.stage); };
   $('#more').onclick = async () => {
-    const todo = await dialog(`${dialogHead(program.name)}<div class="menu">${mine ? `<button data-do="edit"><span class="grow">Edit program</span>${icon('next')}</button>` : ''}${Object.entries(!mine ? {} : { planned: { running: 'Start program' }, running: { ended: 'End program', planned: 'Move back to planned' }, dropped: { planned: 'Put back in the plan' }, ended: { running: 'Open again' } }[stageOf(program)]).map(([to, label]) => `<button data-do="${to}"><span class="grow">${label}</span>${icon('next')}</button>`).join('')}<button data-do="export"><span class="grow">Download Excel</span><span class="muted">${plural(visible().length)}</span></button></div>`,
+    const todo = await dialog(`${dialogHead(program.name)}<div class="menu">${mine ? `<button data-do="edit"><span class="grow">Edit program</span>${icon('next')}</button><button data-do="message"><span class="grow">WhatsApp message</span><span class="muted">${program.message || program.reminder ? 'Set' : 'Not set'}</span>${icon('next')}</button>` : ''}${Object.entries(!mine ? {} : { planned: { running: 'Start program' }, running: { ended: 'End program', planned: 'Move back to planned' }, dropped: { planned: 'Put back in the plan' }, ended: { running: 'Open again' } }[stageOf(program)]).map(([to, label]) => `<button data-do="${to}"><span class="grow">${label}</span>${icon('next')}</button>`).join('')}<button data-do="export"><span class="grow">Download Excel</span><span class="muted">${plural(visible().length)}</span></button></div>`,
       (d, close) => { $$('[data-do]', d).forEach((b) => { b.onclick = () => close(b.dataset.do); }); });
     if (todo === 'export') exportExcel();
+    if (todo === 'message') messageDialog(program, visible()[0] || pool()[0]);
     if (todo in STAGE) moveTo(todo);
     if (todo === 'edit') { const r = await programForm(program); if (r) r.deleted ? visitHash('#/programs') : go(); }
   };
@@ -2244,7 +2304,7 @@ async function teamScreen(id, current) {
 }
 
 async function callsScreen(_, current) {
-  const [{ rows, events: all }, { tasks }] = await Promise.all([api('GET', '/my-calls'), api('GET', '/tasks')]);
+  const [{ rows, events: all, programs: info = [] }, { tasks }] = await Promise.all([api('GET', '/my-calls'), api('GET', '/tasks')]);
   if (!current()) return;
   const own = tasks.filter((t) => t.mine && !t.done_at);
   const groups = Map.groupBy(rows, (r) => r.program_id);
@@ -2255,7 +2315,9 @@ async function callsScreen(_, current) {
   for (const [pid, list] of groups) {
     const section = $(`[data-program="${pid}"]`), byId = new Map(list.map((r) => [r.id, r])), events = new Map(list.map((r) => [r.id, []]));
     for (const v of all) if (v.program_id === pid) events.get(v.person_id)?.push(v);
+    const g = { name: list[0].program, date: list[0].date, ...info.find((x) => x.id === pid) };
     const ctx = {
+      message: (id) => messageFor(g, byId.get(id), byId.get(id)?.status),
       program: pid, edits: (id) => !!byId.get(id)?.edits, mine: () => true, person: (id) => byId.get(id), entry: (id) => byId.get(id), events: (id) => events.get(id),
       apply(saved) {
         for (const e of saved.entries) { Object.assign(byId.get(e.person_id), { status: e.status, follow_up_at: e.follow_up_at }); events.set(e.person_id, []); }
@@ -2300,7 +2362,7 @@ async function callsScreen(_, current) {
       drawBars(section);
       $('.chips', section).innerHTML = chips(counts, list.length, only, true);
       $('.list', section).innerHTML = shown().map((r) => `<div class="call" data-id="${r.id}"><button class="who" data-open><span><span class="name">${esc(r.name)}</span><small>${esc(r.unit)} · ${esc(r.type)}</small></span>${state(r, events.get(r.id))}</button>
-        <div class="phone num muted">${esc(showPhone(r.phone))}</div><div class="reach">${contactButtons(r)}</div></div>`).join('');
+        <div class="phone num muted">${esc(showPhone(r.phone))}</div><div class="reach">${contactButtons(r, messageFor(g, r, r.status))}</div></div>`).join('');
     };
     sort.key ? resort() : draw();
     reopen(ctx, () => shown().map((r) => r.id), (id) => byId.has(id), () => { if (current()) draw(); });

@@ -207,7 +207,7 @@ route('POST', '/password', 'user', async ({ req, db, user, body }) => {
 // ----- a caller's own list -----
 
 route('GET', '/my-calls', 'user', async ({ db, user }) => {
-  const [rows, events] = await db.batch([
+  const [rows, events, programs] = await db.batch([
     db.prepare(
       `SELECT e.program_id, g.name AS program, g.date, p.id, p.name, p.phone, p.unit, p.type, e.status, e.follow_up_at, g.area_id AS program_area, g.unit AS program_unit
        FROM entries e JOIN programs g ON g.id = e.program_id JOIN people p ON p.id = e.person_id
@@ -218,10 +218,12 @@ route('GET', '/my-calls', 'user', async ({ db, user }) => {
       `SELECT ${EVENT_COLUMNS} FROM events v JOIN entries e ON e.program_id = v.program_id AND e.person_id = v.person_id
        LEFT JOIN people b ON b.id = v.by_id WHERE e.caller_id = ? ORDER BY ${BY_TIME}`
     ).bind(user.id),
+    // What WhatsApp opens with for each of those programs.
+    db.prepare(`SELECT g.id, g.message, g.reminder, (SELECT start_time FROM agenda_items WHERE program_id = g.id AND start_time IS NOT NULL ORDER BY position, id LIMIT 1) AS starts_at FROM programs g WHERE g.ended_at IS NULL AND g.planned = 0 AND g.id IN (SELECT program_id FROM entries WHERE caller_id = ?)`).bind(user.id),
   ]);
   // edits: whether they may do more with this person than call them, such as mark attendance.
   const edits = (r) => allows(levelOf(user, { id: r.program_id, area_id: r.program_area, unit: r.program_unit }), 'record') && (user.unit === null || r.unit === user.unit);
-  return json({ rows: rows.results.map(({ program_area, program_unit, ...r }) => ({ ...r, edits: edits({ ...r, program_area, program_unit }) })), events: events.results });
+  return json({ rows: rows.results.map(({ program_area, program_unit, ...r }) => ({ ...r, edits: edits({ ...r, program_area, program_unit }) })), events: events.results, programs: programs.results });
 });
 
 // ----- people -----
@@ -520,7 +522,8 @@ route('DELETE', '/units/:id', 'area', async ({ db, user, ids }) => {
 // The term a new program counts in. During a handover there is none; it then joins the next one when that starts.
 const RUNNING_TERM = (area) => `(SELECT id FROM terms WHERE area_id = ${area} AND ended_on IS NULL)`;
 
-const PROGRAM = `g.id, g.area_id, g.unit, g.name, g.name_ml, g.date, g.alt_date, g.plan_note, g.ended_at, g.planned, g.dropped_at, g.drop_reason, g.term_id, g.group_id, (SELECT name FROM people_groups WHERE id = g.group_id) AS group_name,
+const PROGRAM = `g.id, g.area_id, g.unit, g.name, g.name_ml, g.date, g.alt_date, g.plan_note, g.ended_at, g.planned, g.dropped_at, g.drop_reason, g.term_id, g.group_id, (SELECT name FROM people_groups WHERE id = g.group_id) AS group_name, g.message, g.reminder,
+  (SELECT start_time FROM agenda_items WHERE program_id = g.id AND start_time IS NOT NULL ORDER BY position, id LIMIT 1) AS starts_at,
   (SELECT json_group_array(json_object('id', m.id, 'from_date', m.from_date, 'from_alt', m.from_alt, 'to_date', m.to_date, 'to_alt', m.to_alt, 'reason', m.reason, 'at', m.at,
     'by_name', (SELECT name FROM people WHERE id = m.by_id))) FROM (SELECT * FROM program_moves WHERE program_id = g.id ORDER BY id) m) AS moves`;
 // place is who it is for: a unit, the area, or all areas. level is what the one asking may do with it (see levelOf).
@@ -602,7 +605,18 @@ route('DELETE', '/programs/:id', 'program.delete', async ({ db, ids }) => {
 route('GET', '/programs/:id', 'program.see', async ({ db, user, ids, program }) => {
   const shot = await snapshot(db, user, program);
   const callers = allows(program.level, 'record') ? (await callersFor(db, user, program)).map((p) => p.id) : [];
-  return json({ ...(await findProgram(db, user, ids[0])), ...shot, callers, names: await namesOf(db, user, shot.entries.flatMap((e) => [e.status !== 'new' && e.person_id, e.caller_id])) });
+  const g = await findProgram(db, user, ids[0]);
+  // Until it has a message of its own, the latest one written for a program like it is offered as a start.
+  const suggest = allows(g.level, 'write') && !g.message && !g.reminder ? await db.prepare(`SELECT name, message, reminder FROM programs
+    WHERE id <> ?1 AND area_id IS ?2 AND (unit IS NULL OR unit IS ?3) AND (message IS NOT NULL OR reminder IS NOT NULL) ORDER BY id DESC LIMIT 1`).bind(g.id, g.place === 'all' ? null : user.area.id, g.unit).first() : null;
+  return json({ ...g, ...shot, callers, ...(suggest && { suggest }), names: await namesOf(db, user, shot.entries.flatMap((e) => [e.status !== 'new' && e.person_id, e.caller_id])) });
+});
+
+// What WhatsApp opens with for this program. The words in curly brackets are filled in on the device, for each person.
+route('PUT', '/programs/:id/messages', 'program.write', async ({ db, body, ids }) => {
+  const message = text(body.message, 1000), reminder = text(body.reminder, 1000);
+  await db.prepare('UPDATE programs SET message = ?, reminder = ? WHERE id = ?').bind(message, reminder, ids[0]).run();
+  return json({ message, reminder });
 });
 
 // Names on a program of people outside those they work with: a caller from elsewhere, or someone who has moved.
