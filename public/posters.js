@@ -144,8 +144,23 @@ function fill(p, info) {
     if (day || time) p.text.time = [day, time].filter(Boolean).join(', ');
     const seen = new Set(), leads = info.agenda.filter((a) => a.lead && !seen.has(a.lead) && seen.add(a.lead)).slice(0, 12);
     if (leads.length) p.guests = leads.map((a) => ({ name: a.lead, role: a.title, photo: null }));
-  }
+  } else if (p.kind === 'remembrance' && info.date) p.text.date = longDate(info.date);
   return p;
+}
+// A new poster from the template that was tapped ("wishes:condolence" where it comes in kinds), about this program if there is one.
+// Good wishes and condolences are about a person, so those keep their own words.
+function begin(chosen, info) {
+  const p = clean(starter(...chosen.split(':')));
+  return info && !['wishes', 'condolence'].includes(p.kind) ? fill(p, info) : p;
+}
+// The same poster in another template: the words, guests, photos and logos someone put on it stay.
+function inTemplate(p, chosen) {
+  const before = starter(p.template, p.kind), next = clean(starter(...chosen.split(':'))), own = (k) => p.text[k] !== before.text[k] && (p.text[k] || before.text[k] !== undefined);
+  // The example lines around a title only suit the example title.
+  if (own('title') && !['leaders', 'wishes'].includes(next.template)) next.text.kicker = next.text.subtitle = '';
+  for (const k of Object.keys(FIELDS)) if (own(k)) next.text[k] = p.text[k];
+  const sameGuests = JSON.stringify(p.guests.map((g) => [g.name, g.role, g.photo])) === JSON.stringify(before.guests.map((g) => [g.name, g.role, null]));
+  return { ...next, size: p.size, logos: p.logos, pics: p.pics, qr: p.qr, extra: p.extra, main: p.main, crop: p.crop, guests: sameGuests ? next.guests : p.guests };
 }
 const thumbOf = async (p) => {
   await fontsFor(p);
@@ -155,23 +170,23 @@ const thumbOf = async (p) => {
 };
 const bodyOf = async (p, name, program_id) => ({ name, program_id, data: p, images: usedImages(p), thumb: await thumbOf(p) });
 
-// Draws small pictures of templates one after another, so the screen stays usable meanwhile.
-async function drawSamples(root) {
+// Draws the poster each template would make, one after another so the screen stays usable meanwhile.
+async function drawSamples(root, make) {
   for (const c of root.querySelectorAll('canvas[data-sample]')) {
-    if (!c.isConnected) return;
-    const [template, kind] = c.dataset.sample.split(':'), p = starter(template, kind);
+    const p = await make(c.dataset.sample), images = await pictures(p);
     await fontsFor(p);
-    render(c, p, {}, 360);
+    if (!c.isConnected) return;
+    render(c, p, images, 360);
     await new Promise((r) => setTimeout(r));
   }
 }
 const sampleButtons = (now) => `<div class="posters">${Object.entries(TEMPLATES).flatMap(([id, t]) => (t.kinds ? Object.entries(t.kinds).map(([k, label]) => [`${id}:${k}`, label, k === 'wishes' ? 'Weddings, congratulations' : k === 'condolence' ? 'When someone has passed away' : 'Days to remember']) : [[id, t.name, t.about]])).map(([key, name, about]) =>
   `<button data-template="${key}"${key === now ? ' aria-current="true"' : ''}><canvas data-sample="${key}" width="360" height="450" aria-hidden="true"></canvas><b>${name}</b><small>${about}</small></button>`).join('')}</div>`;
-const pickTemplate = (title, note, now, upload, link) => K.dialog(`${K.dialogHead(title, note)}${upload ? `<div class="line ways"><label class="btn wide">${K.icon('upload')}Upload a finished poster<input type="file" accept="image/*" multiple></label>${link ? `<button class="btn wide" data-link>${K.icon('link')}Add an Instagram, Facebook or other link</button>` : ''}</div>` : ''}${sampleButtons(now)}`, (d, close) => {
+const pickTemplate = (title, note, make, { now, upload, link } = {}) => K.dialog(`${K.dialogHead(title, note)}${upload ? `<div class="line ways"><label class="btn wide">${K.icon('upload')}Upload a finished poster<input type="file" accept="image/*" multiple></label>${link ? `<button class="btn wide" data-link>${K.icon('link')}Add an Instagram, Facebook or other link</button>` : ''}</div>` : ''}${sampleButtons(now)}`, (d, close) => {
   if (upload) d.querySelector('[type=file]').onchange = (e) => { if (e.target.files.length) close([...e.target.files]); };
   if (link) d.querySelector('[data-link]').onclick = () => close('link');
   d.querySelector('.posters').onclick = (e) => { const b = e.target.closest('[data-template]'); if (b) close(b.dataset.template); };
-  drawSamples(d);
+  drawSamples(d, make);
 }, 'large');
 
 const pickProgram = (programs, note, must) => K.dialog(`${K.dialogHead('Which program is it for?', note)}
@@ -304,22 +319,19 @@ export async function list(kit, id, current) {
     if (current()) K.visitHash(added.length === 1 && files.length === 1 ? `#/poster/${added[0]}` : location.hash);
   };
   const make = async (program) => {
-    const linkable = programs.filter((g) => g.links && (!program || g.id === program));
-    const chosen = await pickTemplate('Add poster', 'Choose a template, or bring one you already have.', null, true, linkable.length > 0);
+    // The program comes first, so that every template can be shown with its details.
+    const from = program || (programs.length ? (await pickProgram(programs))?.id : 0);
+    if (from === undefined) return;
+    const its = programs.find((g) => g.id === from), asked = its ? K.api('GET', `/posters/program/${from}`) : Promise.resolve(null), known = asked.catch(() => null);
+    const chosen = await pickTemplate('Add poster', its ? `For ${its.name}. Choose a template, or bring one you already have.` : 'Choose a template, or bring one you already have.', async (key) => begin(key, await known), { upload: true, link: its?.links });
     if (!chosen) return;
     if (chosen === 'link') {
-      const to = program || (await pickProgram(linkable, '', true))?.id;
-      if (to && (await addLink(programs.find((g) => g.id === to))) && current()) { K.toast('Link added'); K.visitHash(`#/posters/${to}`); }
+      if ((await addLink(its)) && current()) { K.toast('Link added'); K.visitHash(`#/posters/${from}`); }
       return;
     }
-    const files = Array.isArray(chosen) && chosen;
-    const from = program || (programs.length ? (await pickProgram(programs, files ? '' : 'Its name, date, time and guests are put on the poster. You can change them.'))?.id : 0);
-    if (from === undefined) return;
-    if (files) return upload(files, from || null);
+    if (Array.isArray(chosen)) return upload(chosen, from || null);
     try {
-      const p = clean(starter(...chosen.split(':')));
-      let name = TEMPLATES[p.template].kinds?.[p.kind] || TEMPLATES[p.template].name;
-      if (from) { const info = await K.api('GET', `/posters/program/${from}`); fill(p, info); name = info.name; }
+      const info = await asked, p = begin(chosen, info), name = info?.name || TEMPLATES[p.template].kinds?.[p.kind] || TEMPLATES[p.template].name;
       const { id } = await K.api('POST', '/posters', await bodyOf(p, name, from || null));
       K.visitHash(`#/poster/${id}`);
     } catch (e) { K.toast(e.message); }
@@ -672,16 +684,10 @@ export async function editor(kit, id, current) {
       try { await K.api('DELETE', `/poster-images/${l}`); logos = logos.filter((x) => x.id !== l); loaded.delete(l); if (current()) redo((q) => { q.logos = q.logos.filter((x) => x !== l); }); } catch (err) { K.toast(err.message); }
     } else if ('straight' in d) redo((q) => { for (const l of Object.values(q.look)) { delete l.x; delete l.y; } });
     else if ('retemplate' in d) {
-      const chosen = await pickTemplate('Change template', 'Your words, guests, photos and logos stay.', p.kind ? `${p.template}:${p.kind}` : p.template);
+      const chosen = await pickTemplate('Change template', 'Your words, guests, photos and logos stay.', async (key) => inTemplate(p, key), { now: p.kind ? `${p.template}:${p.kind}` : p.template });
       if (!chosen || !current()) return;
-      const before = starter(p.template, p.kind), next = clean(starter(...chosen.split(':'))), own = (k) => p.text[k] !== before.text[k] && (p.text[k] || before.text[k] !== undefined);
       sel = styling = null;
-      redo((q) => {
-        for (const k of Object.keys(FIELDS)) if (own(k)) next.text[k] = q.text[k];
-        const sameGuests = JSON.stringify(q.guests.map((g) => [g.name, g.role, g.photo])) === JSON.stringify(before.guests.map((g) => [g.name, g.role, null]));
-        Object.assign(q, next, { size: q.size, logos: q.logos, pics: q.pics, qr: q.qr, extra: q.extra, main: q.main, crop: q.crop, guests: sameGuests ? next.guests : q.guests });
-        if (next.kind === undefined) delete q.kind;
-      });
+      redo((q) => { const next = inTemplate(q, chosen); Object.assign(q, next); if (next.kind === undefined) delete q.kind; });
     }
   });
   $('#undo').onclick = () => { if (!past.length) return; p = JSON.parse(past.pop()); last.key = null; $('#undo').disabled = !past.length; sel = styling = null; drawPanel(); touched(); };
