@@ -163,8 +163,8 @@ function fill(p, info, lang) {
     const start = info.agenda.find((a) => a.start_time)?.start_time, day = info.date?.length > 7 && new Date(info.date + 'T00:00:00').toLocaleDateString('en-GB', { weekday: 'long' });
     const time = start && new Date(`2000-01-01T${start}:00`).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
     if (day || time) p.text.time = [day, time].filter(Boolean).join(', ');
-    const seen = new Set(), leads = info.agenda.filter((a) => a.lead && !seen.has(a.lead) && seen.add(a.lead)).slice(0, 12);
-    if (leads.length) p.guests = leads.map((a) => ({ name: a.lead, role: a.title, photo: null }));
+    const seen = new Set(), leads = info.agenda.flatMap((a) => (a.lead || '').split('\n').map((name) => ({ name, role: a.title, photo: null }))).filter((g) => g.name && !seen.has(g.name) && seen.add(g.name)).slice(0, 12);
+    if (leads.length) p.guests = leads;
   } else if (p.kind === 'remembrance' && info.date) p.text.date = longDate(info.date);
   return p;
 }

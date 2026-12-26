@@ -281,6 +281,9 @@ try {
     const [a, b, c] = three.map((x) => x.id);
     const edited = (await admin('PUT', `/agenda/${b}`, { title: 'Main talk', start_time: '10:15', lead: '', notes: 'Bring the projector' })).data.items[1];
     assert.deepEqual([edited.title, edited.start_time, edited.lead, edited.notes], ['Main talk', '10:15', null, 'Bring the projector']);
+    const lead = async (v) => (await admin('PUT', `/agenda/${b}`, { title: 'Main talk', start_time: '10:15', lead: v, notes: 'Bring the projector' })).data.items[1].lead;
+    assert.equal(await lead(' First speaker \n\nSecond, a guest\n'), 'First speaker\nSecond, a guest'); assert.equal(await lead('\n '), null);
+    assert.equal((await lead(Array(25).fill('N'.repeat(90)).join('\n'))).split('\n').map((x) => x.length).join(), Array(20).fill(80).join()); assert.equal(await lead(''), null);
     assert.equal((await admin('PUT', '/agenda/999', { title: 'X' })).status, 404);
     const order = (ids) => admin('PUT', '/programs/1/agenda/order', { ids });
     assert.deepEqual((await order([c, a, b])).data.items.map((x) => x.id), [c, a, b]);

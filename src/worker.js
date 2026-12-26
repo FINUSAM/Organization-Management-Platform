@@ -1146,10 +1146,11 @@ route('POST', '/programs/:id/tasks/mark', 'user', async ({ db, user, body, ids }
 const agenda = async (db, programId) =>
   (await db.prepare('SELECT id, start_time, title, lead, notes FROM agenda_items WHERE program_id = ? ORDER BY position, id').bind(programId).all()).results;
 
+// lead is who does it: names, one to a line.
 function readAgendaItem(body) {
   const start = text(body.start_time, 5);
   if (start && !/^([01]\d|2[0-3]):[0-5]\d$/.test(start)) fail(400, 'Check the time.');
-  return [start, text(body.title, 120) || fail(400, 'Enter what happens.'), text(body.lead, 80), text(body.notes, 500)];
+  return [start, text(body.title, 120) || fail(400, 'Enter what happens.'), String(body.lead ?? '').split('\n').map((name) => text(name, 80)).filter(Boolean).slice(0, 20).join('\n') || null, text(body.notes, 500)];
 }
 
 route('GET', '/programs/:id/agenda', 'program.see', async ({ db, user, ids }) => {

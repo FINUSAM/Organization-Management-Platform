@@ -350,7 +350,7 @@ export async function flush(send) {
         } else if (!res.ok) trouble(op, res.data?.error || 'The server did not accept this.');
         else {
           learn(op, res.data); absorb(op, res.data); sent++;
-          for (const c of res.data.conflicts || []) trouble(op, `Someone else changed ${FIELD_NAMES[c.field] || c.field} to "${c.theirs ?? 'empty'}" before this arrived, so yours ("${c.yours ?? 'empty'}") was not used.`);
+          for (const c of res.data.conflicts || []) trouble(op, `Someone else changed ${FIELD_NAMES[c.field] || c.field} to "${String(c.theirs ?? 'empty').replaceAll('\n', ', ')}" before this arrived, so yours ("${String(c.yours ?? 'empty').replaceAll('\n', ', ')}") was not used.`);
         }
       }
       write('outbox', pending().filter((x) => x.id !== op.id));
