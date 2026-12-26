@@ -357,7 +357,7 @@ const tierOrder = (c) => tiers.find((t) => t.code === c)?.sort_order ?? 99;
 const tierMark = (c) => `<span class="tier${c === 'S' || c === 'A' ? ' top' : ''}" title="${esc(tierMeaning(c))}">${esc(c || '–')}</span>`;
 const showPhone = (p) => String(p ?? '').replace(/^\+91(\d{5})(\d{5})$/, '+91 $1 $2');
 const plural = (n) => `${n} ${n === 1 ? 'person' : 'people'}`;
-const isLow = (p) => ['G', 'H'].includes(p.tier);
+const isLow = (p) => ['G', 'R'].includes(p.tier);
 // Sorting. cols maps a key to [label, compare, what each direction is called]; sort is { key, dir }, with no key for the usual order.
 const byText = (f) => (a, b) => { const x = f(a) || '', y = f(b) || ''; return !x - !y || x.localeCompare(y); };
 const tierCol = ['Tier', (a, b) => tierOrder(a.tier) - tierOrder(b.tier), ['S first', 'S last']];

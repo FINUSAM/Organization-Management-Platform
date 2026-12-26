@@ -2,7 +2,7 @@
 // so it starts at once and works without a connection. A newer version is downloaded in the
 // background each time the app is opened or brought back to the front (the page asks for it), and the page
 // is told when it is ready.
-const CACHE = 'app-v22';
+const CACHE = 'app-v23';
 const FILES = ['/', '/app.js', '/offline.js', '/theme.js', '/app.css', '/xlsx.js', '/icon.svg', '/manifest.webmanifest', '/posters.js', '/poster-art.js', '/qr.js'];
 const FONTS = 'fonts-v1'; // the letters for posters, kept as they are used
 
