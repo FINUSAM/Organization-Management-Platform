@@ -59,6 +59,7 @@ main { padding: calc(1.1rem + env(safe-area-inset-top)) var(--pad) calc(var(--ba
 .btn.square { width: 3rem; padding: 0; flex: none; }
 .btn:disabled { opacity: .5; cursor: default; }
 .link { background: none; border: 0; padding: 0 .25rem; min-height: 2.75rem; text-decoration: underline; text-underline-offset: .2em; }
+.link.another { justify-self: start; margin-top: -.9rem; }
 input:not([type=checkbox]), select, textarea { width: 100%; min-height: 3rem; padding: .5rem .85rem; border: 1px solid var(--line); border-radius: .75rem; background: var(--bg); }
 select { text-overflow: ellipsis; }
 input[type=checkbox] { width: 1.35rem; height: 1.35rem; accent-color: var(--ink); margin: 0; flex: none; }

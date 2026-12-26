@@ -1151,11 +1151,15 @@ async function chooseLeader(t, known) {
   const roles = ['area_admin', 'area_manager', 'unit_admin', 'unit_manager'];
   return dialog(`${dialogHead(p.name, `Their role in the next term. ${p.phone === null ? 'Add their phone number under People first.' : 'It begins when that starts.'}`)}<form class="grid2">
     <label class="field wide">Role<select name="role">${options(roles.map((r) => [r, roleIn({ role: r, unit: p.unit })]), p.role || 'area_admin')}</select></label><p class="muted small wide" data-about></p>
-    ${p.can_login ? '' : '<label class="field wide">Starting password (at least 8 characters)<input name="password" type="text" minlength="8" autocomplete="off" autocapitalize="off" spellcheck="false" required></label>'}
+    ${p.can_login ? '' : '<label class="field wide">Starting password (at least 8 characters)<input name="password" type="text" minlength="8" autocomplete="off" autocapitalize="off" spellcheck="false" required></label>' + SUGGEST}
     <p class="error wide" role="alert"></p><div class="actions wide"><button class="btn primary">Choose</button></div></form>`, (d, close) => {
     const about = () => { $('[data-about]', d).textContent = ROLES[$('[name=role]', d).value][1]; };
     $('[name=role]', d).onchange = about; about();
-    onSubmit($('form', d), async (f) => close(await api('PUT', `/terms/${t.id}/leaders`, { person_id: p.id, role: f.role, password: f.password })));
+    if (!p.can_login) suggestButton($('form', d)).fill();
+    onSubmit($('form', d), async (f) => {
+      close(await api('PUT', `/terms/${t.id}/leaders`, { person_id: p.id, role: f.role, password: f.password }));
+      if (f.password) shareLogin(p, f.password, true);
+    });
   });
 }
 
@@ -2566,12 +2570,21 @@ const loginFields = (p) => `<form class="grid2" id="access"><h2 class="wide">Log
       <label class="check" data-makes><input type="checkbox" name="posters"${p.posters ? ' checked' : ''}><span>Can make posters<small>Whoever can edit a program can already make them.</small></span></label>
       <div data-some><h3>Can edit these programs</h3><div class="picks" data-picks><p class="muted small">Loading…</p></div></div>
       <p class="muted small" data-says></p></div></div>
-  <label class="field wide">${p.can_login && !p.new_login ? 'New password (leave empty to keep the current one)' : 'Starting password (at least 8 characters)'}<input name="password" type="text" minlength="8" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+  <label class="field wide">${p.can_login && !p.new_login ? 'New password (leave empty to keep the current one)' : 'Starting password (at least 8 characters)'}<input name="password" type="text" minlength="8" autocomplete="off" autocapitalize="off" spellcheck="false"></label>${SUGGEST}
   <p class="error wide" role="alert"></p><div class="actions wide"><button class="btn primary">Save login</button></div></form>`;
 
 function wireLogin(d, p, done) {
   const form = $('#access', d), picked = new Set(p.program_ids || []);
   let listed = false;
+  // A new login starts with a suggested password. It goes away again if the login is switched off.
+  const suggest = suggestButton(form), starting = !p.can_login || p.new_login;
+  const offer = () => {
+    const on = form.can_login.checked, box = form.elements.password;
+    if (on && starting && !box.value) suggest.fill();
+    else if (!on && suggest.ours()) box.value = '';
+    $('[data-suggest]', form).hidden = !on;
+    suggest.name();
+  };
   // Only the choices that still mean something are shown, with what they add up to in words.
   const draw = () => {
     const programs = form.programs_access.value, folks = form.people_access.value;
@@ -2589,9 +2602,10 @@ function wireLogin(d, p, done) {
   };
   form.addEventListener('change', (e) => {
     if (e.target.dataset.program) picked[e.target.checked ? 'add' : 'delete'](Number(e.target.dataset.program));
+    if (e.target === form.can_login) offer();
     draw();
   });
-  draw();
+  draw(); offer();
   if (me.gives.includes('custom')) api('GET', '/programs').then((all) => {
     const programs = all.filter((g) => g.place !== 'all');
     $('[data-picks]', form).innerHTML = [...programs].sort((a, b) => STAGE_ORDER[stageOf(a)] - STAGE_ORDER[stageOf(b)]).map((g) => `<label class="check"><input type="checkbox" data-program="${g.id}"${picked.has(g.id) ? ' checked' : ''}><span>${esc(g.name)}<small>${programWhen(g)}</small></span></label>`).join('') || '<p class="muted small">No programs yet.</p>';
@@ -2608,10 +2622,28 @@ function wireLogin(d, p, done) {
   });
 }
 
+// A password nobody has to think up, easy to read out and to type, such as "tavo-kime-384".
+function suggestPassword() {
+  const pick = (from) => { const top = 2 ** 32 - (2 ** 32 % from.length); let n; do [n] = crypto.getRandomValues(new Uint32Array(1)); while (n >= top); return from[n % from.length]; };
+  const word = () => [...'cvcv'].map((k) => pick(k === 'c' ? 'bdfghjkmnprstvz' : 'aeiou')).join('');
+  return `${word()}-${word()}-${pick('23456789')}${pick('23456789')}${pick('23456789')}`;
+}
+// The button under a password box: it puts a suggestion in the box, and another each time it is tapped.
+const SUGGEST = '<button class="link another wide" type="button" data-suggest></button>';
+function suggestButton(form) {
+  const box = form.elements.password, button = $('[data-suggest]', form);
+  const name = () => { button.textContent = box.value ? 'Suggest another' : 'Suggest a password'; };
+  let last = '';
+  const fill = () => { box.value = last = suggestPassword(); name(); };
+  button.onclick = fill; box.addEventListener('input', name); name();
+  return { fill, name, ours: () => box.value === last };
+}
+
 // What someone needs to log in, to send to them. The password is known only at the moment it is set.
-function shareLogin(p, password) {
-  return textDialog(`Hi ${p.name}, here is your login.\n\nLink: ${location.origin}\nUsername: ${p.phone.replace(/^\+91(?=\d{10}$)/, '')}\nPassword: ${password || 'the one you already have'}${password ? '\n\nYou can change the password under Account.' : ''}`, {
-    title: 'Login saved', to: p, note: password ? `Send this to ${p.name}. The password is not shown again after you close this.` : 'Their password stays the same and cannot be shown. To send one, set a new password.' });
+// Someone chosen for the next term can log in only once it starts.
+function shareLogin(p, password, later) {
+  return textDialog(`Hi ${p.name}, here is your login.${later ? ' It works once the new term starts.' : ''}\n\nLink: ${location.origin}\nUsername: ${p.phone.replace(/^\+91(?=\d{10}$)/, '')}\nPassword: ${password || 'the one you already have'}${password ? '\n\nYou can change the password under Account.' : ''}`, {
+    title: later ? 'Login ready' : 'Login saved', to: p, note: password ? `Send this to ${p.name}${later ? '. They can log in once the next term starts' : ''}. The password is not shown again after you close this.` : 'Their password stays the same and cannot be shown. To send one, set a new password.' });
 }
 
 async function loginsScreen(_, current) {
