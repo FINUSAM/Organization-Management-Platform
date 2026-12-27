@@ -9,6 +9,7 @@ It is built for phones first, with a larger layout on desktop, and runs on Cloud
 - **Areas and units** — one app for several areas, each with its own units, people and programs, and with leaders for each level. See [Access](#access).
 - **People** — one register of members with unit, type, tier, phone and notes. Search, filter, sort and export it.
 - **Groups** — name a group of people, such as a committee, and make a program for that group only. Someone can be in several groups.
+- **Departments** — put a program under a department, such as Media or Education, and give the department a lead. The lead has every program of the department, in the area and in all its units.
 - **Logins and access** — members sign in with their phone number and a password. Each login gets a role, such as area admin or unit manager. Saving one gives a message with the link, username and password, ready to send.
 - **Programs** — create a program for the whole area, one unit or one group, and everyone it is for is added to it automatically. It can have a second name in Malayalam. A program goes from planned, to running, to ended.
 - **Schedule** — list what you plan to do, with a date (or two possible dates) and a note for each. When the day has passed the app asks what happened: done, date changed or not done. The original date and the reason are kept.
@@ -34,7 +35,7 @@ The app keeps working without an internet connection.
 
 - **Reading:** pages you have opened are saved on your device and shown again when there is no connection.
 - **Changing:** follow-up entries, caller assignments, responsibilities, marking a task done or not yet, the agenda and a person's details can be changed offline. They wait on the device and are sent, in order, when the connection is back.
-- **Needs a connection:** logging in, logins and passwords, adding or deleting people, creating, starting, ending or deleting programs, switching area, changing areas, units or groups, adding or editing tasks, changing the schedule, terms and the handover, submitting a report, adding photos, saving posters and adding links. A report you are writing, or a change to a poster you had open, is kept on the device until it can be saved.
+- **Needs a connection:** logging in, logins and passwords, adding or deleting people, creating, starting, ending or deleting programs, switching area, changing areas, units, groups or departments, adding or editing tasks, changing the schedule, terms and the handover, submitting a report, adding photos, saving posters and adding links. A report you are writing, or a change to a poster you had open, is kept on the device until it can be saved.
 
 When two people change the same thing, these rules decide the result:
 
@@ -84,6 +85,8 @@ Good to know:
 - Only someone who can give a person their login can change that person's phone number, or delete them.
 - Whoever can create programs in a place can also make its groups. A unit has its own, and sees its own people in the area's.
 - When someone moves to another unit, a role they had in the old one ends, and they leave its groups.
+- A department belongs to an area, and the area's admins manage it. Its lead sees every program under it, whatever else their login allows, and changes them too if the department says so. Adding and deleting programs stays with whoever could before.
+- Someone in a unit sees their own unit's programs first on the list and the schedule; the area's are a choice away, and the calendar shows them all.
 - A change in access counts straight away, even if the person has the app open.
 
 The rules live in `src/access.js`. The server checks every request; the screens only hide what it would refuse.

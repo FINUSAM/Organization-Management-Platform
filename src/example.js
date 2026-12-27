@@ -31,6 +31,9 @@ export function exampleArea(area, last, now) {
   add('people_groups', Object.keys(groups).map((name) => ({ area_id: area, name })));
   for (const [name, who] of Object.entries(groups)) out.push([`INSERT INTO people_group_members (group_id, person_id) SELECT ${group(name)}, value FROM json_each(?)`, [JSON.stringify(who.map((i) => people[i].id))]]);
 
+  // Two departments, each with a lead: one who only sees its programs, one who changes them too.
+  add('departments', [{ area_id: area, name: 'Education', lead_id: people[33].id, lead_edits: 0 }, { area_id: area, name: 'Media', lead_id: people[38].id, lead_edits: 1 }]);
+
   // Programs are found again by name, as their ids are only known once they are in.
   add('programs', [
     { name: 'Family gathering', name_ml: 'കുടുംബ സംഗമം', date: day(-20), ended_at: at(-19) },
@@ -44,6 +47,7 @@ export function exampleArea(area, last, now) {
   ].map((g) => ({ area_id: area, planned: 0, ...g })), ['name', 'name_ml', 'area_id', 'unit', 'date', 'alt_date', 'plan_note', 'planned', 'ended_at']);
   add('programs', [{ name: 'Samithi meeting', date: day(4), area_id: area, planned: 0 }, { name: 'AP AS AJS meeting', date: day(1), area_id: area, planned: 0 }]);
   for (const name of Object.keys(groups)) out.push([`UPDATE programs SET group_id = ${group(name)} WHERE area_id = ? AND name = ?`, [area, `${name} meeting`]]);
+  out.push(['UPDATE programs SET department_id = (SELECT id FROM departments WHERE area_id = ?1 AND name = ?2) WHERE area_id = ?1 AND name IN (SELECT value FROM json_each(?3))', [area, 'Education', JSON.stringify(['Study circle', 'Book fair', 'Leaders planning meet'])]]);
   const program = (name) => `(SELECT id FROM programs WHERE area_id = ${Number(area)} AND name = '${name}')`;
   const insert = (table, id, rows, keys = Object.keys(rows[0])) => out.push([`INSERT INTO ${table} (program_id, ${keys.join(', ')}) SELECT ${id}, ${cells(keys)} FROM json_each(?)`, [JSON.stringify(rows)]]);
   // What happened with some people: [person, caller, kind, days from now, minutes before that, more]. Each has one line, so it gives their status.

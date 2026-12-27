@@ -80,25 +80,27 @@ let me = null;
 
 // What the person logged in may do, as the server told us (userFrom in src/access.js). The server checks every
 // request itself; this only keeps things off the screen that it would refuse. What they may do with one
-// program comes with that program, as its level: see, follow, read or write.
+// program comes with that program, as its level: see, follow, read, both (read and follow) or write.
 const LEVELS = ['none', 'read', 'write'];
 const atLeast = (have, need) => LEVELS.indexOf(have) >= LEVELS.indexOf(need);
+// The departments they lead: each one's id, and whether they may change its programs.
+const leading = () => me.departments || [];
 const can = {
   people: (need = 'read') => atLeast(me.people_access, need),
   // Making programs, and what an area sets for all of its own, such as the list of responsibilities.
   create: () => me.creates.area || !!me.unit,
   area: () => me.creates.area,
-  somePrograms: () => !!me.role || me.programs_access !== 'none' || me.program_ids.length > 0,
-  posters: () => !!me.posters || me.programs_access === 'write' || me.program_ids.length > 0,
-  phones: () => can.people() || me.programs_access === 'write' || me.program_ids.length > 0,
+  somePrograms: () => !!me.role || me.programs_access !== 'none' || me.program_ids.length > 0 || leading().length > 0,
+  posters: () => !!me.posters || me.programs_access === 'write' || me.program_ids.length > 0 || leading().some((d) => d.edits),
+  phones: () => can.people() || me.programs_access === 'write' || me.program_ids.length > 0 || leading().some((d) => d.edits),
   logins: () => me.gives.length > 0,
   // The area's units and its terms.
   units: () => ['top', 'area_admin'].includes(me.role),
 };
 const edits = (g) => g.level === 'write';
 // Following up people for it, which a unit does for an area's program.
-const records = (g) => edits(g) || g.level === 'follow';
-const inside = (g) => edits(g) || g.level === 'read';
+const records = (g) => edits(g) || g.level === 'follow' || g.level === 'both';
+const inside = (g) => edits(g) || g.level === 'read' || g.level === 'both';
 const mayOpen = (screen) => screen === 'calls' || (screen === 'groups' ? can.people() || can.create() : (screen === 'posters' || screen === 'poster' ? can.posters() : screen === 'logins' ? can.logins()
   : ['people', 'overview'].includes(screen) ? can.people() : can.somePrograms()));
 const homeScreen = () => (can.somePrograms() ? 'programs' : 'calls');
@@ -118,6 +120,10 @@ const ROLES = {
 const roleOf = (p) => (p.is_admin ? 'top' : p.role || (p.people_access !== 'none' || p.programs_access !== 'none' || p.posters || p.program_ids?.length ? 'custom' : 'caller'));
 // Their access in a few words, for the list of logins and their own account.
 function accessText(p) {
+  const led = (p.departments || []).map((d) => departments.find((x) => x.id === d.id)?.name).filter(Boolean);
+  return ownAccess(p) + (led.length ? `, leads ${led.join(' and ')}` : '');
+}
+function ownAccess(p) {
   const role = roleOf(p);
   if (role !== 'custom') return role.startsWith('unit_') ? `${ROLES[role][0]}, ${p.unit}` : ROLES[role][0];
   const n = p.programs_access === 'write' ? 0 : p.program_ids?.length || 0, some = `edit ${n} program${n === 1 ? '' : 's'}`;
@@ -150,7 +156,7 @@ function reopen(ctx, queue, has, after) {
   if (!was || was.hash !== location.hash || was.program !== ctx.program || !has(was.person) || $('dialog[open]')) return;
   followSheet(ctx, queue(), was.person, null, true).then(after);
 }
-let people = [], tiers = [], unitNames = null, groups = [];
+let people = [], tiers = [], unitNames = null, groups = [], departments = [];
 
 // ---------- helpers ----------
 
@@ -395,7 +401,7 @@ const matches = (p, q) => {
 
 async function loadPeople() {
   const who = me, all = await api('GET', '/people');
-  if (me === who) ({ people, tiers, units: unitNames = null, groups = [] } = all);
+  if (me === who) ({ people, tiers, units: unitNames = null, groups = [], departments = [] } = all);
 }
 function keepPerson(row) {
   people = [...people.filter((p) => p.id !== row.id), row].sort((a, b) => a.name.localeCompare(b.name));
@@ -482,7 +488,7 @@ function setup() {
 function account() {
   dialog(`${dialogHead(me.name, [accessText(me), me.area.name].filter(Boolean).join(' · '))}
     <section><h3>Appearance</h3><div class="switch" role="group" aria-label="Appearance">${[['system', 'System'], ['light', 'Light'], ['dark', 'Dark']].map(([k, label]) => `<button type="button" data-theme="${k}" aria-pressed="${window.theme() === k}">${label}</button>`).join('')}</div></section>
-    ${can.area() ? `<section><h3>Settings${me.areas?.length > 1 ? ` for ${esc(me.area.name)}` : ''}</h3><div class="menu"><button data-duties><span class="grow">Responsibilities</span>${icon('next')}</button><button data-groups><span class="grow">Groups</span>${icon('next')}</button>${can.units() ? `<button data-units><span class="grow">Units</span>${icon('next')}</button>` : ''}${me.areas ? `<button data-areas><span class="grow">Areas</span><span class="muted">${me.areas.length}</span>${icon('next')}</button>` : ''}</div></section>` : ''}<h3>Password</h3>
+    ${can.area() ? `<section><h3>Settings${me.areas?.length > 1 ? ` for ${esc(me.area.name)}` : ''}</h3><div class="menu"><button data-duties><span class="grow">Responsibilities</span>${icon('next')}</button><button data-groups><span class="grow">Groups</span>${icon('next')}</button>${can.units() ? `<button data-departments><span class="grow">Departments</span>${icon('next')}</button><button data-units><span class="grow">Units</span>${icon('next')}</button>` : ''}${me.areas ? `<button data-areas><span class="grow">Areas</span><span class="muted">${me.areas.length}</span>${icon('next')}</button>` : ''}</div></section>` : ''}<h3>Password</h3>
     <form class="grid2"><label class="field wide">Current password<input name="current" type="password" autocomplete="current-password" required></label>
     <label class="field wide">New password (at least 8 characters)<input name="password" type="password" minlength="8" autocomplete="new-password" required></label>
     <p class="error wide" role="alert"></p><div class="actions wide"><button class="btn" type="button" data-out>Log out</button><button class="btn primary">Change password</button></div></form>`,
@@ -496,6 +502,7 @@ function account() {
     };
     if (can.area()) $('[data-groups]', d).onclick = () => { close(); visitHash('#/groups'); };
     if (can.units()) $('[data-units]', d).onclick = async () => { close(); await unitsDialog(); go(); };
+    if (can.units()) $('[data-departments]', d).onclick = async () => { close(); await departmentsDialog(); go(); };
     if (me.areas) $('[data-areas]', d).onclick = () => { close(); areasDialog(); };
     if (can.area()) $('[data-duties]', d).onclick = async () => { close(); await responsibilitiesDialog(); if (location.hash.startsWith('#/team/')) go(); };
     $('[data-out]', d).onclick = async () => {
@@ -535,6 +542,51 @@ function namesDialog({ title, about, add, path, listOf, note, warn, extra = '', 
 const holds = (x) => [x.units !== undefined && `${x.units} unit${x.units === 1 ? '' : 's'}`, plural(x.people), `${x.programs} program${x.programs === 1 ? '' : 's'}`].filter(Boolean).join(' · ');
 const unitsDialog = () => namesDialog({ title: 'Units', about: `The units of ${me.area.name}. Renaming one renames it everywhere.`, add: 'Add a unit', path: '/units', listOf: (r) => r, note: holds,
   warn: () => 'Only a unit with no people and no programs can be deleted.' });
+// The area's departments. A program can come under one; its lead has all of its programs, in every unit.
+const leadSays = (x) => (!x.lead_id ? 'No lead' : `${x.lead} ${x.lead_edits ? 'runs' : 'sees'} its programs${x.lead_logs_in ? '' : ', but cannot log in yet'}`);
+async function departmentsDialog() {
+  await loadPeople().catch(() => {});
+  return dialog(`${dialogHead('Departments', `Such as Media or Education. A program of ${me.area.name} or of any unit can come under one.`)}<div class="menu" data-list><p class="muted">Loading…</p></div>
+    <p><button class="btn primary" type="button" data-add>Add a department</button></p>`, async (d) => {
+    let list = [];
+    const draw = (now) => {
+      if (now) list = departments = now;
+      $('[data-list]', d).innerHTML = list.map((x) => `<button data-id="${x.id}"><span class="grow"><span class="name">${esc(x.name)}</span><br><span class="muted small">${esc(`${leadSays(x)} · ${x.programs} program${x.programs === 1 ? '' : 's'}`)}</span></span>${icon('next')}</button>`).join('') || '<p class="muted">None yet.</p>';
+    };
+    $('[data-list]', d).onclick = async (e) => { const b = e.target.closest('[data-id]'); if (b) draw(await departmentForm(list.find((x) => x.id === Number(b.dataset.id)))); };
+    $('[data-add]', d).onclick = async () => draw(await departmentForm());
+    try { draw(await api('GET', '/departments')); } catch (err) { $('[data-list]', d).innerHTML = `<p class="error">${esc(err.message)}</p>`; }
+  });
+}
+// One department: its name, its lead and what the lead may do. Resolves to the list as it now is, or nothing.
+function departmentForm(x) {
+  let lead = x?.lead_id ? { id: x.lead_id, name: x.lead } : null;
+  return dialog(`${dialogHead(x ? 'Edit department' : 'Add a department', 'Its lead has all of its programs, in every unit.')}<form class="grid2">
+    <label class="field wide">Name<input name="name" value="${esc(x?.name)}" maxlength="60" placeholder="Such as Media" required></label>
+    <div class="field wide">Lead (optional)<button class="btn pickf" type="button" data-lead aria-haspopup="dialog"></button></div>
+    <div class="wide" data-can>${levelPick('lead_edits', 'The lead can', x?.lead_edits ? 'write' : 'read', { read: 'See its programs', write: 'Change them too' })}</div>
+    <p class="muted small wide" data-says></p>
+    <p class="error wide" role="alert"></p><div class="actions wide">${x ? '<button class="btn danger" type="button" data-delete>Delete</button>' : ''}<button class="btn primary">Save</button></div></form>`, (d, close) => {
+    const form = $('form', d);
+    const show = () => {
+      const p = lead && people.find((q) => q.id === lead.id), runs = form.lead_edits.value === 'write';
+      $('[data-lead]', d).innerHTML = `<span>${lead ? esc(lead.name) : 'Nobody yet'}</span>${icon('next')}`;
+      $('[data-can]', d).hidden = !lead;
+      $('[data-says]', d).textContent = !lead ? 'Without a lead it only groups programs.' : [runs ? `${lead.name} can change every program of this department: its dates, callers, agenda, tasks and report. Adding and deleting programs stays with whoever could before.`
+        : `${lead.name} sees everything in every program of this department, but changes nothing.`, p && !p.can_login && 'They cannot log in yet. Give them a login under People, on the Logins tab.'].filter(Boolean).join(' ');
+    };
+    $('[data-lead]', d).onclick = async () => {
+      const picked = await pickPerson({ title: 'Who leads it?', nobody: 'Nobody', list: [...people].sort((a, b) => a.name.localeCompare(b.name)) });
+      if (picked) { lead = picked.id ? people.find((p) => p.id === picked.id) : null; show(); }
+    };
+    form.addEventListener('change', show); show();
+    onSubmit(form, async (f) => close(await api(x ? 'PUT' : 'POST', x ? `/departments/${x.id}` : '/departments', { name: f.name, lead_id: lead?.id ?? null, lead_edits: !!lead && f.lead_edits === 'write' })));
+    if (x) $('[data-delete]', d).onclick = async () => {
+      if (!(await confirmDialog(`Delete ${x.name}?`, `${x.programs ? `Its ${x.programs === 1 ? 'program stays' : `${x.programs} programs stay`}, without a department. ` : ''}${x.lead ? `${x.lead} no longer has its programs.` : ''}`.trim() || 'It has no programs.', 'Delete'))) return;
+      try { close(await api('DELETE', `/departments/${x.id}`)); } catch (err) { toast(err.message); }
+    };
+  });
+}
 // The areas, for the top level. A test area comes filled with made-up people, and goes with everything in it.
 async function areasDialog() {
   await namesDialog({
@@ -569,7 +621,7 @@ async function pickArea() {
     if (offline.pending().length) throw new Error('Some changes have not been sent yet. Switch once you are connected and they are.');
     const { user } = await api('PUT', '/area', { area_id: to.id });
     offline.dropSaved();
-    me = user; offline.use(me, KIND_NAMES); people = []; unitNames = null; groups = [];
+    me = user; offline.use(me, KIND_NAMES); people = []; unitNames = null; groups = []; departments = [];
     visitHash(`#/${homeScreen()}`);
     setTimeout(keepForOffline, 1500);
   } catch (e) { toast(e.message); }
@@ -589,17 +641,27 @@ const moveDialogFor = (p) => dialog(`${dialogHead('Move to another area', p.name
 });
 
 // Who a program is for, said only when it is not what this person would expect.
-const placeLabel = (g) => (g.group_id ? [g.group_name, !me.unit && g.unit].filter(Boolean).join(', ') : g.place === 'all' ? 'All areas' : me.unit ? (g.place === 'area' ? 'Area' : '') : g.place === 'unit' ? g.unit : '');
-// A choice above the programs of whose to show, when there are more than one kind.
+const placeLabel = (g) => [placeName(g), g.department].filter(Boolean).join(' · ');
+const placeName = (g) => (g.group_id ? [g.group_name, !me.unit && g.unit].filter(Boolean).join(', ') : g.place === 'all' ? 'All areas' : me.unit ? (g.place === 'area' ? 'Area' : '') : g.place === 'unit' ? g.unit : '');
+// A choice above the programs of whose to show, when there are more than one kind: of a place, or of a department.
+// On the lists (own), someone in a unit starts with their unit's programs and those of a department they lead;
+// the area's are a choice away. The calendar starts with them all.
 const placeKey = (g) => (g.group_id ? `group ${g.group_id}` : g.place === 'unit' ? `unit ${g.unit}` : g.place);
-function placePicker(programs, changed) {
-  const keys = [...new Set(programs.map(placeKey))], order = (k) => ['area', 'all'].indexOf(k) + 1 || (k.startsWith('group') ? 3 : 9), label = (k) => (k === 'area' ? 'Whole area' : k === 'all' ? 'All areas' : k.startsWith('group') ? placeLabel(programs.find((g) => placeKey(g) === k)) : k.slice(5));
-  let now = recall('place')?.key || '';
-  if (!keys.includes(now)) now = '';
+const isOwn = (g) => g.unit === me.unit || leading().some((d) => d.id === g.department_id);
+function placePicker(programs, changed, own = false) {
+  const mine = own && !!me.unit, slot = mine ? 'place.own' : 'place';
+  const keys = [...new Set(programs.filter((g) => !mine || g.unit !== me.unit).map(placeKey))], order = (k) => ['mine', 'area', 'all'].indexOf(k) + 1 || (k.startsWith('group') ? 4 : 9);
+  const label = (k) => (k === 'mine' ? me.unit + (leading().length ? ' and my department' : '') : k === 'area' ? 'Whole area' : k === 'all' ? 'All areas' : k.startsWith('group') ? placeName(programs.find((g) => placeKey(g) === k)) : k.slice(5));
+  if (mine) keys.push('mine');
+  const under = [...new Map(programs.filter((g) => g.department_id).map((g) => [`dept ${g.department_id}`, g.department]))].sort((a, b) => a[1].localeCompare(b[1]));
+  const kept = recall(slot);
+  let now = kept ? kept.key : mine ? 'mine' : '';
+  if (now && !keys.includes(now) && !under.some(([k]) => k === now)) now = mine ? 'mine' : '';
+  const places = options(keys.sort((a, b) => order(a) - order(b) || label(a).localeCompare(label(b))).map((k) => [k, label(k)]), now);
   return {
-    html: keys.length < 2 ? '' : `<select class="places" id="places" aria-label="Show programs of">${options(keys.sort((a, b) => order(a) - order(b) || label(a).localeCompare(label(b))).map((k) => [k, label(k)]), now, 'All programs')}</select>`,
-    wire() { if ($('#places')) $('#places').onchange = (e) => { now = e.target.value; remember('place', now ? { key: now } : null); changed(); }; },
-    has: (g) => !now || placeKey(g) === now,
+    html: keys.length + under.length < 2 ? '' : `<select class="places" id="places" aria-label="Show programs of"><option value="">All programs</option>${under.length ? `<optgroup label="For">${places}</optgroup><optgroup label="Department">${options(under, now)}</optgroup>` : places}</select>`,
+    wire() { if ($('#places')) $('#places').onchange = (e) => { now = e.target.value; remember(slot, now || mine ? { key: now } : null); changed(); }; },
+    has: (g) => !now || (now === 'mine' ? isOwn(g) : now.startsWith('dept ') ? g.department_id === Number(now.slice(5)) : placeKey(g) === now),
   };
 }
 
@@ -858,7 +920,7 @@ async function programsScreen(_, current) {
   const [all, { terms }, { tasks }] = await Promise.all([api('GET', '/programs'), api('GET', '/terms'), api('GET', '/tasks'), loadPeople()]);
   if (!current()) return;
   const waiting = tasks.filter(isTaskDue), late = waiting.filter(isLate).length;
-  const places = placePicker(all, () => go()), programs = all.filter(places.has), term = openTerm(terms);
+  const places = placePicker(all, () => go(), true), programs = all.filter(places.has), term = openTerm(terms);
   const items = programs.filter((g) => stageOf(g) === 'running').map((g) => {
     const counts = Object.fromEntries(STATUS_ORDER.map((s) => [s, g.counts[s] || 0]));
     return `<a class="program" href="#/program/${g.id}"><div><h2>${esc(g.name)}</h2>${inMalayalam(g)}<p class="muted">${[esc(placeLabel(g)), showDate(g.date)].filter(Boolean).join(' · ')}</p></div>${bar(counts)}
@@ -950,7 +1012,7 @@ async function scheduleScreen(_, current) {
   const [programs, { terms }, { tasks }] = await Promise.all([api('GET', '/programs'), api('GET', '/terms'), api('GET', '/tasks')]);
   if (!current()) return;
   const term = openTerm(terms), nextTask = (g) => { const t = tasks.filter((x) => x.program_id === g.id && !x.done_at).sort(byDue)[0]; return t ? `<small class="${isTaskDue(t) ? 'late' : ''}">Next: ${esc(t.title)}, ${dueWords(t).toLowerCase() === 'no day set' ? 'no day set' : dueWords(t)}</small>` : ''; };
-  const plans = can.create(), today = isoDay(new Date()), places = placePicker(programs, () => draw());
+  const plans = can.create(), today = isoDay(new Date()), places = placePicker(programs, () => draw(), true);
   let { show = 'all', every = false } = recall('schedule') || {};
   frame('programs', `<div class="head"><h1>Programs</h1>${plans ? '<button class="btn primary" id="new">Plan program</button>' : ''}</div>${programsSwitch('schedule')}${termCard(terms, programs)}${places.html}
     <div class="chips" id="shown" role="group" aria-label="Show"></div><div id="ask"></div><div id="plan"></div>
@@ -1230,14 +1292,15 @@ async function termScreen(id, current) {
 async function programForm(p, start = {}) {
   // Whoever makes programs says who it is for: everyone in a place, or only a group there.
   const asks = !p || p.deletable;
-  if (asks) await loadPeople().catch(() => {});
+  await loadPeople().catch(() => {});
+  const under = p?.place === 'all' || !(departments.length || p?.department_id) ? '' : `<label class="field wide">Department (optional)<select name="department_id">${options([...departments, ...(p?.department_id && !departments.some((x) => x.id === p.department_id) ? [{ id: p.department_id, name: p.department }] : [])].map((x) => [String(x.id), x.name]), String(p?.department_id || ''), 'No department')}</select></label>`;
   const everyone = asks && (me.unit ? [[`unit ${me.unit}`, `Everyone in ${me.unit}`]] : [...(me.creates.all && (me.areas?.filter((a) => !a.is_test).length > 1 || p?.place === 'all') ? [['all', 'All areas']] : []), ['area', `Whole area (${me.area.name})`], ...(me.creates.units ? units().map((u) => [`unit ${u}`, u]) : [])]);
   const forWhom = (now) => { const own = groups.filter((x) => x.editable || x.id === p?.group_id); return `<optgroup label="Everyone">${options(everyone, now)}</optgroup><optgroup label="Only a group">${options([...own.map((x) => [`group ${x.id}`, `${groupName(x)} (${x.members.length})`]), ...(p?.group_id && !own.some((x) => x.id === p.group_id) ? [[`group ${p.group_id}`, p.group_name]] : []), ['new', 'New group…']], now)}</optgroup>`; };
   const g = p || { date: start.date }, change = p?.date ? `<label class="check wide" data-fix hidden><input type="checkbox" name="correction"><span>The old date was a mistake<small>Then this is not recorded as a change of date.</small></span></label>` : '';
   return dialog(`${dialogHead(p ? 'Edit program' : start.planned ? 'Plan program' : 'New program')}<form class="grid2">
     <label class="field wide">Name<input name="name" value="${esc(p?.name)}" required maxlength="200"></label>
     <label class="field wide">Name in Malayalam (optional)<input name="name_ml" lang="ml" value="${esc(p?.name_ml)}" maxlength="200"></label>
-    ${asks ? `<label class="field wide">Who is it for?<select name="for">${forWhom(p ? placeKey(p) : recall('place')?.key)}</select></label>` : ''}
+    ${asks ? `<label class="field wide">Who is it for?<select name="for">${forWhom(p ? placeKey(p) : recall('place')?.key)}</select></label>` : ''}${under}
     ${dateFields(g)}${change}
     <label class="field wide">Note (optional)<input name="plan_note" value="${esc(p?.plan_note)}" maxlength="500"></label>
     ${p ? '' : `<label class="check wide"><input type="checkbox" name="planned"${start.planned ? ' checked' : ''}><span>Plan it for later<small>Callers don't see it until you start it.</small></span></label>`}
@@ -1259,7 +1322,7 @@ async function programForm(p, start = {}) {
     if (change) form.addEventListener('input', () => { const now = readDateFields(Object.fromEntries(new FormData(form))); $('[data-fix]', d).hidden = now.date === p.date && (now.alt_date || null) === p.alt_date; });
     form.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.matches('input')) another = false; });
     onSubmit(form, async (f) => {
-      const saved = await api(p ? 'PUT' : 'POST', p ? `/programs/${p.id}` : '/programs', { name: f.name, name_ml: f.name_ml, ...readDateFields(f), plan_note: f.plan_note, ...(f.for && (f.for.startsWith('group ') ? { group_id: Number(f.for.slice(6)) } : { place: f.for.split(' ')[0], unit: f.for.slice(5) })), ...(p ? { correction: !!f.correction } : { planned: !!f.planned }) });
+      const saved = await api(p ? 'PUT' : 'POST', p ? `/programs/${p.id}` : '/programs', { name: f.name, name_ml: f.name_ml, ...readDateFields(f), plan_note: f.plan_note, ...(f.for && (f.for.startsWith('group ') ? { group_id: Number(f.for.slice(6)) } : { place: f.for.split(' ')[0], unit: f.for.slice(5) })), ...(under && { department_id: Number(f.department_id) || null }), ...(p ? { correction: !!f.correction } : { planned: !!f.planned }) });
       if (!another) return close(saved);
       start.added(saved);
       toast(`${saved.name} added`);
@@ -1536,11 +1599,14 @@ async function programScreen(id, current) {
   const entries = new Map(), events = new Map(), names = program.names || [];
   const nameOf = (pid) => [...people, ...names].find((p) => p.id === pid)?.name;
   const mine = edits(program), follows = records(program);
+  // Whom they may record for. Someone who leads the program's department but only runs their own unit sees
+  // everyone in it, and follows up their own people.
+  const own = (pid) => program.level !== 'both' || people.some((p) => p.id === pid);
   // The people it is for, and anyone who was in it and has since moved to another unit or area.
-  const asked = isFor(program), pool = () => [...people.filter((p) => asked(p) || was.has(p.id)), ...names.filter((p) => was.has(p.id))];
+  const asked = isFor(program), pool = () => [...people.filter((p) => asked(p) || was.has(p.id)), ...names.filter((p) => was.has(p.id) || p.asked)];
   const was = new Set(program.entries.filter((e) => e.status !== 'new').map((e) => e.person_id));
   const ctx = {
-    program: id, edits: () => follows, mine: (pid) => ctx.entry(pid).caller_id === me.id && stageOf(program) === 'running',
+    program: id, edits: (pid) => follows && own(pid), mine: (pid) => ctx.entry(pid).caller_id === me.id && stageOf(program) === 'running',
     person: (pid) => pool().find((p) => p.id === pid),
     entry: (pid) => entries.get(pid) || BLANK,
     events: (pid) => events.get(pid) || [],
@@ -1551,8 +1617,8 @@ async function programScreen(id, current) {
     callerName: (pid) => nameOf(ctx.entry(pid).caller_id),
     message: (pid) => messageFor(program, ctx.person(pid), ctx.entry(pid).status),
     ...(mine && { editMessage: Object.assign((pid) => messageDialog(program, ctx.person(pid)), { set: () => !!(program.message || program.reminder) }) }),
-    ...(follows && { chooseCaller: (pid) => chooseCaller([pid]) }),
-    ...(can.people() && { details: (pid) => { const p = people.find((x) => x.id === pid); return p ? personForm(p) : toast('They have moved to another place, so their details are not here.'); } }),
+    ...(follows && { chooseCaller: (pid) => (own(pid) ? chooseCaller([pid]) : toast('They are in another unit, so you can only see them here.')) }),
+    ...(can.people() && { details: (pid) => { const p = people.find((x) => x.id === pid); return p ? personForm(p) : toast(names.some((x) => x.id === pid && x.asked) ? 'They are in another unit, so their details are not here.' : 'They have moved to another place, so their details are not here.'); } }),
   };
   ctx.apply(program);
   const chosen = new Set();
@@ -1622,13 +1688,13 @@ async function programScreen(id, current) {
     drawCounts();
     const list = visible();
     $('#shown').textContent = plural(list.length);
-    $('#all').checked = list.length > 0 && list.every((p) => chosen.has(p.id));
+    $('#all').checked = list.some((p) => own(p.id)) && list.every((p) => chosen.has(p.id) || !own(p.id));
     $('#list').innerHTML = list.map((p) => {
       const e = ctx.entry(p.id), caller = e.caller_id ? nameOf(e.caller_id) : '';
-      return `<div class="row${isLow(p) ? ' low' : ''}" data-id="${p.id}"><input class="tick" type="checkbox" aria-label="Select ${esc(p.name)}"${chosen.has(p.id) ? ' checked' : ''}>
+      return `<div class="row${isLow(p) ? ' low' : ''}" data-id="${p.id}"><input class="tick" type="checkbox" aria-label="Select ${esc(p.name)}"${chosen.has(p.id) ? ' checked' : ''}${own(p.id) ? '' : ' disabled'}>
         ${tierMark(p.tier)}<button class="who" data-open><span class="name">${esc(p.name)}</span><small class="sub">${esc([p.unit, caller, hereUntil(p)].filter(Boolean).join(' · '))}</small>${untilLine(p)}</button>
         <span class="col">${esc(p.unit)}</span><span class="col xl num">${esc(showPhone(p.phone))}</span>
-        <button class="btn col" data-caller${follows ? '' : ' disabled'} aria-label="Caller for ${esc(p.name)}: ${esc(caller || 'not assigned')}">${caller ? esc(caller) : `<span class="muted">${follows ? 'Assign' : 'Not assigned'}</span>`}</button>
+        <button class="btn col" data-caller${follows && own(p.id) ? '' : ' disabled'} aria-label="Caller for ${esc(p.name)}: ${esc(caller || 'not assigned')}">${caller ? esc(caller) : `<span class="muted">${follows && own(p.id) ? 'Assign' : 'Not assigned'}</span>`}</button>
         <span class="col xxl">${trail(ctx.events(p.id))}</span>${state(e, ctx.events(p.id), 'button')}</div>`;
     }).join('') || '<p class="empty">Nobody matches these filters.</p>';
     drawBulk();
@@ -1662,11 +1728,11 @@ async function programScreen(id, current) {
   $('#sort').onclick = () => sortMenu(cols, sort, resort);
   drawHead();
   $('#counts').onclick = (e) => { const b = e.target.closest('[data-s]'); if (b) { tapChip(f.status, b.dataset.s); chosen.clear(); draw(); } };
-  $('#all').onchange = (e) => { visible().forEach((p) => (e.target.checked ? chosen.add(p.id) : chosen.delete(p.id))); draw(); };
+  $('#all').onchange = (e) => { visible().forEach((p) => (e.target.checked && own(p.id) ? chosen.add(p.id) : chosen.delete(p.id))); draw(); };
   $('#list').onchange = (e) => {
     const pid = Number(e.target.closest('.row').dataset.id);
     e.target.checked ? chosen.add(pid) : chosen.delete(pid);
-    $('#all').checked = visible().every((p) => chosen.has(p.id));
+    $('#all').checked = visible().every((p) => chosen.has(p.id) || !own(p.id));
     drawBulk();
   };
   $('#list').onclick = async (e) => {
@@ -1869,8 +1935,8 @@ async function taskForm(t, start = {}) {
     form.who.onchange = async () => {
       if (form.who.value !== 'pick') { who = form.who.value; return; }
       form.who.value = who;
-      const picked = await pickPerson({ title: 'Who is responsible?', list: people.filter((p) => team.place !== 'unit' || p.unit === team.unit).sort(byTier) });
-      if (picked) { person = people.find((p) => p.id === picked.id); who = `p${person.id}`; fill(); }
+      const others = (team.names || []).filter((p) => p.asked), picked = await pickPerson({ title: 'Who is responsible?', list: [...people.filter((p) => team.place !== 'unit' || p.unit === team.unit), ...others].sort(byTier) });
+      if (picked) { person = [...people, ...others].find((p) => p.id === picked.id); who = `p${person.id}`; fill(); }
     };
     if (programs) form.program.onchange = async () => {
       if (!form.program.value) { P = null; team = NONE; who = ''; return fill(); }
@@ -2238,7 +2304,7 @@ async function teamScreen(id, current) {
   if (!current()) return;
   const duties = team.responsibilities, may = edits(team), lists = can.area(), names = team.names || [];
   // Whom it can be given to: the people the program is for.
-  const pool = () => people.filter(isFor(team));
+  const pool = () => [...people.filter(isFor(team)), ...names.filter((p) => p.asked)];
   let roles = team.roles, skipped = new Set(team.skipped);
   const tasks = team.tasks || [];
   frame('programs', `${programHead(team, 'team', may ? '<button class="btn primary" id="addtask">Add task</button>' : '')}
