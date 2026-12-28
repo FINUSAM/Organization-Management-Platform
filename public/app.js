@@ -2613,10 +2613,17 @@ async function groupsScreen(_, current) {
   const draw = () => {
     $('#groups').innerHTML = groups.map((g) => {
       const who = people.filter((p) => g.members.includes(p.id)).map((p) => p.name);
-      return `<button class="over" data-id="${g.id}"${g.editable ? '' : ' disabled'}><span class="grow"><span class="name">${esc(groupName(g))}</span><small>${esc(who.length > 4 ? `${who.slice(0, 3).join(', ')} and ${who.length - 3} more` : who.join(', ') || (me.unit && !g.unit ? 'Nobody from your unit' : 'Nobody yet'))}</small></span><span class="tag">${plural(who.length)}</span>${g.editable ? icon('next') : ''}</button>`;
+      return `<div class="over grouprow"><button class="open" data-id="${g.id}"${g.editable ? '' : ' disabled'}><span class="grow"><span class="name">${esc(groupName(g))}</span><small>${esc(who.length > 4 ? `${who.slice(0, 3).join(', ')} and ${who.length - 3} more` : who.join(', ') || (me.unit && !g.unit ? 'Nobody from your unit' : 'Nobody yet'))}</small></span><span class="tag">${plural(who.length)}</span>${g.editable ? icon('next') : ''}</button>${who.length ? `<button class="link" data-copy="${g.id}" aria-label="Copy the names in ${esc(groupName(g))}">Copy</button>` : ''}</div>`;
     }).join('') || `<p class="empty">No groups yet.${makes ? ' Add one, such as Samithi or Secretariat.' : ''}</p>`;
   };
-  $('#groups').onclick = async (e) => { const b = e.target.closest('[data-id]'); if (b && (await groupDialog(groups.find((g) => g.id === Number(b.dataset.id)))) && current()) draw(); };
+  // The names, one on each line, go straight to the clipboard, ready to paste into a chat.
+  const copyNames = async (g) => {
+    const who = people.filter((p) => g.members.includes(p.id)).map((p) => p.name), text = who.join('\n');
+    if (await navigator.clipboard.writeText(text).then(() => true, () => false)) toast(`Copied ${who.length} ${who.length === 1 ? 'name' : 'names'}`);
+    else textDialog(text, { title: groupName(g) });
+  };
+  $('#groups').onclick = async (e) => { const c = e.target.closest('[data-copy]'); if (c) return copyNames(groups.find((g) => g.id === Number(c.dataset.copy)));
+    const b = e.target.closest('[data-id]'); if (b && (await groupDialog(groups.find((g) => g.id === Number(b.dataset.id)))) && current()) draw(); };
   if (makes) $('#add').onclick = async () => { if ((await groupDialog()) && current()) draw(); };
   draw();
 }
