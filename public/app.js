@@ -2616,9 +2616,9 @@ async function groupsScreen(_, current) {
       return `<div class="over grouprow"><button class="open" data-id="${g.id}"${g.editable ? '' : ' disabled'}><span class="grow"><span class="name">${esc(groupName(g))}</span><small>${esc(who.length > 4 ? `${who.slice(0, 3).join(', ')} and ${who.length - 3} more` : who.join(', ') || (me.unit && !g.unit ? 'Nobody from your unit' : 'Nobody yet'))}</small></span><span class="tag">${plural(who.length)}</span>${g.editable ? icon('next') : ''}</button>${who.length ? `<button class="link" data-copy="${g.id}" aria-label="Copy the names in ${esc(groupName(g))}">Copy</button>` : ''}</div>`;
     }).join('') || `<p class="empty">No groups yet.${makes ? ' Add one, such as Samithi or Secretariat.' : ''}</p>`;
   };
-  // The names, one on each line, go straight to the clipboard, ready to paste into a chat.
+  // The names, numbered and one on each line, go straight to the clipboard, ready to paste into a chat.
   const copyNames = async (g) => {
-    const who = people.filter((p) => g.members.includes(p.id)).map((p) => p.name), text = who.join('\n');
+    const who = people.filter((p) => g.members.includes(p.id)).map((p) => p.name), text = who.map((name, i) => `${i + 1}. ${name}`).join('\n');
     if (await navigator.clipboard.writeText(text).then(() => true, () => false)) toast(`Copied ${who.length} ${who.length === 1 ? 'name' : 'names'}`);
     else textDialog(text, { title: groupName(g) });
   };
