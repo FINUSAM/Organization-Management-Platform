@@ -443,7 +443,7 @@ const listAreas = async (db) => (await db.prepare(`SELECT a.id, a.name, a.is_tes
   (SELECT COUNT(*) FROM programs g WHERE g.area_id = a.id) AS programs FROM areas a ORDER BY a.is_test, a.name`).all()).results;
 const DUTIES = ['Convenor', 'Food', 'Delegation', 'Media'];
 // Why someone is not coming: what each area's list starts with.
-const REASONS = ['Genuine reason', 'Not in town', 'Priority Issue'];
+const REASONS = ['Genuine reason', 'Not in town', 'Not well', 'Academic commitments', 'Examination', 'Family issue', 'Personal reasons', 'On Work', 'Priority Issue'];
 
 route('GET', '/areas', 'top', async ({ db }) => json(await listAreas(db)));
 
@@ -481,7 +481,7 @@ route('DELETE', '/areas/:id', 'top', async ({ db, ids }) => {
   if (!area.is_test && (area.people || area.programs)) fail(400, 'This area still has people or programs, so it cannot be deleted.');
   if (await db.prepare('SELECT 1 AS x FROM people WHERE area_id = ? AND is_admin = 1').bind(id).first()) fail(400, 'A top admin belongs to this area, so it cannot be deleted.');
   await db.batch([
-    ...['posters', 'poster_images', 'programs', 'departments', 'people_groups', 'people', 'responsibilities', 'reasons', 'units'].map((t) => db.prepare(`DELETE FROM ${t} WHERE area_id = ?`).bind(id)),
+    ...['posters', 'poster_images', 'programs', 'program_series', 'departments', 'people_groups', 'people', 'responsibilities', 'reasons', 'units'].map((t) => db.prepare(`DELETE FROM ${t} WHERE area_id = ?`).bind(id)),
     db.prepare('DELETE FROM terms WHERE area_id = ?').bind(id),
     db.prepare('DELETE FROM areas WHERE id = ?').bind(id),
   ]);
@@ -566,11 +566,12 @@ route('DELETE', '/departments/:id', 'area', async ({ db, user, ids }) => {
 const RUNNING_TERM = (area) => `(SELECT id FROM terms WHERE area_id = ${area} AND ended_on IS NULL)`;
 
 const PROGRAM = `g.id, g.area_id, g.unit, g.name, g.name_ml, g.date, g.alt_date, g.plan_note, g.ended_at, g.planned, g.dropped_at, g.drop_reason, g.term_id, g.group_id, (SELECT name FROM people_groups WHERE id = g.group_id) AS group_name, g.department_id, (SELECT name FROM departments WHERE id = g.department_id) AS department, g.message, g.reminder,
+  (SELECT json_object('step', s.step, 'every', s.every, 'days', json(s.days)) FROM program_series s WHERE s.id = g.series_id AND s.stopped_at IS NULL) AS repeats,
   (SELECT start_time FROM agenda_items WHERE program_id = g.id AND start_time IS NOT NULL ORDER BY position, id LIMIT 1) AS starts_at,
   (SELECT json_group_array(json_object('id', m.id, 'from_date', m.from_date, 'from_alt', m.from_alt, 'to_date', m.to_date, 'to_alt', m.to_alt, 'reason', m.reason, 'at', m.at,
     'by_name', (SELECT name FROM people WHERE id = m.by_id))) FROM (SELECT * FROM program_moves WHERE program_id = g.id ORDER BY id) m) AS moves`;
 // place is who it is for: a unit, the area, or all areas. level is what the one asking may do with it (see levelOf).
-const shown = (user, { area_id, ...g }) => ({ ...g, moves: JSON.parse(g.moves), place: area_id === null ? 'all' : g.unit === null ? 'area' : 'unit',
+const shown = (user, { area_id, ...g }) => ({ ...g, moves: JSON.parse(g.moves), repeats: g.repeats ? JSON.parse(g.repeats) : null, place: area_id === null ? 'all' : g.unit === null ? 'area' : 'unit',
   level: levelOf(user, { ...g, area_id }), deletable: mayPlace(user, area_id, g.unit) && levelOf(user, { ...g, area_id }) === 'write' });
 const findProgram = async (db, user, id) =>
   shown(user, await db.prepare(`SELECT ${PROGRAM} FROM programs g WHERE g.id = ?`).bind(id).first() || fail(404, 'That program no longer exists.'));
@@ -603,7 +604,113 @@ function moveOf(db, user, before, [date, alt], reason) {
     .bind(before.id, before.date, before.alt_date, date, alt, text(reason, 500), user.id, stamp(Date.now()))];
 }
 
+// ----- programs that repeat -----
+
+const DAY = 864e5;
+const dayAt = (s) => Date.UTC(+s.slice(0, 4), +s.slice(5, 7) - 1, +s.slice(8, 10)), isoOf = (ms) => new Date(ms).toISOString().slice(0, 10);
+// The dates of a series after one day, earliest first, at most so many. It starts looking near that day, not at the series' first one.
+function datesOf(s, after, max) {
+  const out = [], start = dayAt(s.start), from = Math.max(start, dayAt(after)), days = [...s.days].sort((a, b) => a - b);
+  const add = (d) => { if (d > after && d >= s.start && out.length < max) out.push(d); };
+  if (s.step !== 'day' && !days.length) return out;
+  let turns = 0;
+  if (s.step === 'day') for (let t = start + Math.floor((from - start) / (s.every * DAY)) * s.every * DAY; out.length < max && turns++ < 500; t += s.every * DAY) add(isoOf(t));
+  else if (s.step === 'week') {
+    const span = 7 * s.every * DAY, first = start - new Date(start).getUTCDay() * DAY;
+    for (let w = first + Math.floor((from - first) / span) * span; out.length < max && turns++ < 500; w += span) for (const d of days) add(isoOf(w + d * DAY));
+  } else {
+    const y = +s.start.slice(0, 4), m0 = +s.start.slice(5, 7) - 1, gone = (new Date(from).getUTCFullYear() - y) * 12 + new Date(from).getUTCMonth() - m0;
+    for (let m = m0 + Math.floor(gone / s.every) * s.every; out.length < max && turns++ < 500; m += s.every) {
+      // A month without that day (the 31st, or the 30th in February) has it on its last day.
+      const last = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
+      for (const d of [...new Set(days.map((x) => Math.min(x, last)))]) add(isoOf(Date.UTC(y, m, d)));
+    }
+  }
+  return out;
+}
+// How many are kept planned ahead: about a week of a daily one, a month of a weekly one, three rounds of a monthly one.
+const AHEAD = (s) => Math.min(8, s.step === 'day' ? 7 : (s.step === 'week' ? 4 : 3) * s.days.length);
+
+// Adds the coming ones of every running series as plans, copied from its latest one. only: just that series; more: at least so many new ones.
+// Each is added only if the series has not got that far yet, so two people opening the list at once do not add it twice.
+async function topUp(db, areaId, only, more = 0) {
+  const now = today(), yesterday = isoOf(dayAt(now) - DAY);
+  const list = (await db.prepare(`SELECT s.id, s.step, s.every, s.days, s.start, s.made_until,
+      (SELECT COUNT(*) FROM programs g WHERE g.series_id = s.id AND g.date >= ?1 AND g.dropped_at IS NULL AND g.ended_at IS NULL) AS ahead,
+      (SELECT id FROM programs g WHERE g.series_id = s.id ORDER BY g.date DESC, g.id DESC LIMIT 1) AS latest
+    FROM program_series s WHERE s.stopped_at IS NULL AND ${only ? 's.id = ?2' : '(s.area_id = ?2 OR s.area_id IS NULL)'}`).bind(now, only || areaId).all()).results;
+  const todo = [];
+  for (const row of list) {
+    const s = { ...row, days: JSON.parse(row.days) }, want = Math.max(AHEAD(s) - s.ahead, more);
+    // Every program of it was deleted: there is nothing left to repeat.
+    if (!s.latest) { todo.push(db.prepare('UPDATE program_series SET stopped_at = ? WHERE id = ?').bind(stamp(Date.now()), s.id)); continue; }
+    for (const d of want > 0 ? datesOf(s, s.made_until > yesterday ? s.made_until : yesterday, want) : []) todo.push(
+      db.prepare(`INSERT INTO programs (name, name_ml, date, planned, area_id, unit, group_id, department_id, message, reminder, series_id, term_id)
+        SELECT g.name, g.name_ml, ?1, 1, g.area_id, g.unit, g.group_id, g.department_id, g.message, g.reminder, g.series_id, ${RUNNING_TERM('g.area_id')}
+        FROM programs g WHERE g.id = ?2 AND (SELECT made_until FROM program_series WHERE id = ?3) < ?1`).bind(d, s.latest, s.id),
+      db.prepare('UPDATE program_series SET made_until = ?1 WHERE id = ?2 AND made_until < ?1').bind(d, s.id));
+  }
+  if (todo.length) await db.batch(todo);
+}
+
+// How often it repeats, as asked for. It always includes the weekday, or day of the month, of the program itself.
+function readRepeat(body, date) {
+  const r = body.repeat;
+  if (!r) return null;
+  const step = oneOf(r.step, ['day', 'week', 'month'], 'How often') || fail(400, 'Choose how often it repeats.'), every = Number(r.every);
+  if (!date || date.length < 10) fail(400, 'A program that repeats needs an exact date.');
+  if (!Number.isInteger(every) || every < 1 || every > 12) fail(400, 'Choose how often it repeats.');
+  if (step === 'day') return { step, every, days: [] };
+  const [low, high, own] = step === 'week' ? [0, 6, new Date(dayAt(date)).getUTCDay()] : [1, 31, +date.slice(8)];
+  const days = [...new Set([own, ...(Array.isArray(r.days) ? r.days : [])])].sort((a, b) => a - b);
+  if (days.length > 7 || days.some((d) => !Number.isInteger(d) || d < low || d > high)) fail(400, 'Check the days it repeats on.');
+  return { step, every, days };
+}
+
+// A plan made ahead that nobody has done anything with.
+const UNTOUCHED = `planned = 1 AND ended_at IS NULL AND ${['events', 'entries', 'agenda_items', 'tasks', 'program_roles', 'posters', 'program_links', 'program_moves']
+  .map((t) => `NOT EXISTS (SELECT 1 FROM ${t} x WHERE x.program_id = programs.id)`).join(' AND ')}`;
+
+// Starts, changes or stops the repeating of a program (g: its id, date, area_id and series_id). The plans made ahead that
+// nobody touched are removed; the program itself and everything already held stay.
+async function setRepeat(db, g, rule) {
+  const now = today(), old = g.series_id && await db.prepare('SELECT id, step, every, days FROM program_series WHERE id = ? AND stopped_at IS NULL').bind(g.series_id).first();
+  if (old ? rule && old.step === rule.step && old.every === rule.every && old.days === JSON.stringify(rule.days) : !rule) return;
+  const made = rule && await db.prepare('INSERT INTO program_series (area_id, step, every, days, start, made_until) VALUES (?, ?, ?, ?, ?, ?) RETURNING id')
+    .bind(g.area_id, rule.step, rule.every, JSON.stringify(rule.days), g.date, g.date).first();
+  await db.batch([
+    ...(old ? [db.prepare('UPDATE program_series SET stopped_at = ? WHERE id = ?').bind(stamp(Date.now()), old.id),
+      db.prepare(`DELETE FROM programs WHERE series_id = ?1 AND id <> ?2 AND date > ?3 AND ${UNTOUCHED}`).bind(old.id, g.id, rule && g.date > now ? g.date : now)] : []),
+    ...(made ? [db.prepare('UPDATE programs SET series_id = ? WHERE id = ?').bind(made.id, g.id)] : []),
+  ]);
+  if (made) await topUp(db, null, made.id);
+}
+
+route('PUT', '/programs/:id/repeat', 'program.write', async ({ db, user, body, ids }) => {
+  const g = await db.prepare('SELECT id, date, area_id, series_id FROM programs WHERE id = ?').bind(ids[0]).first();
+  await setRepeat(db, g, readRepeat(body, g.date));
+  return json(await findProgram(db, user, ids[0]));
+});
+
+// The next few will not be held: they are marked as not done, and the ones after them are planned as usual.
+route('POST', '/programs/:id/skip', 'program.write', async ({ db, user, body, ids }) => {
+  const count = Number(body.count);
+  if (!Number.isInteger(count) || count < 1 || count > 12) fail(400, 'Choose how many to skip, up to 12.');
+  const g = await db.prepare('SELECT g.id, g.date, g.series_id FROM programs g JOIN program_series s ON s.id = g.series_id AND s.stopped_at IS NULL WHERE g.id = ?').bind(ids[0]).first()
+    || fail(400, 'This program does not repeat.');
+  const now = today(), yesterday = isoOf(dayAt(now) - DAY), after = g.date > yesterday ? g.date : yesterday;
+  const next = async () => (await db.prepare('SELECT id, date FROM programs WHERE series_id = ?1 AND id <> ?2 AND date > ?3 AND planned = 1 AND dropped_at IS NULL AND ended_at IS NULL ORDER BY date, id LIMIT ?4')
+    .bind(g.series_id, g.id, after, count).all()).results;
+  let list = await next();
+  if (list.length < count) { await topUp(db, null, g.series_id, count - list.length); list = await next(); }
+  if (list.length) await db.prepare('UPDATE programs SET dropped_at = ?1, drop_reason = ?2 WHERE id IN (SELECT value FROM json_each(?3))')
+    .bind(stamp(Date.now()), text(body.reason, 500) || 'Skipped', JSON.stringify(list.map((x) => x.id))).run();
+  await topUp(db, null, g.series_id);
+  return json({ skipped: list.map((x) => x.date), program: await findProgram(db, user, ids[0]) });
+});
+
 route('GET', '/programs', 'programs', async ({ db, user }) => {
+  await topUp(db, user.area.id);
   // Someone in a unit who leads a department has all the people of its programs, not only their unit's.
   const led = user.unit_id === null ? [] : user.departments.map((d) => Number(d.id)), wide = { ...user, unit: null, unit_id: null };
   const theirs = led.length ? `(${inScope(user, 'p')} OR (${inScope(wide, 'p')} AND g.department_id IN (${led.join(', ')})))` : inScope(user, 'p');
@@ -631,9 +738,11 @@ route('GET', '/programs', 'programs', async ({ db, user }) => {
 });
 
 route('POST', '/programs', 'programs.create', async ({ db, user, body }) => {
-  const name = programName(body), place = await readPlace(db, user, body);
+  const name = programName(body), place = await readPlace(db, user, body), dates = readDates(body), repeat = readRepeat(body, dates[0]);
+  if (repeat && dates[1]) fail(400, 'A program that repeats needs one settled date.');
   const { id } = await db.prepare(`INSERT INTO programs (name, date, alt_date, plan_note, planned, area_id, unit, group_id, name_ml, department_id, term_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ${RUNNING_TERM('?6')}) RETURNING id`)
-    .bind(name, ...readDates(body), text(body.plan_note, 500), body.planned ? 1 : 0, ...place, text(body.name_ml), await readUnder(db, user, body, place[0])).first();
+    .bind(name, ...dates, text(body.plan_note, 500), body.planned ? 1 : 0, ...place, text(body.name_ml), await readUnder(db, user, body, place[0])).first();
+  if (repeat) await setRepeat(db, { id, date: dates[0], area_id: place[0], series_id: null }, repeat);
   return json(await findProgram(db, user, id), 201);
 });
 
@@ -644,6 +753,10 @@ route('PUT', '/programs/:id', 'program.write', async ({ db, user, body, ids, pro
     db.prepare(`UPDATE programs SET name = ?1, date = ?2, alt_date = ?3, plan_note = ?4, term_id = CASE WHEN area_id IS ?5 THEN term_id ELSE ${RUNNING_TERM('?5')} END, area_id = ?5, unit = ?6, group_id = ?7, name_ml = ?9, department_id = ?10 WHERE id = ?8`)
       .bind(name, ...dates, 'plan_note' in body ? text(body.plan_note, 500) : before.plan_note, ...place, ids[0], 'name_ml' in body ? text(body.name_ml) : before.name_ml, await readUnder(db, user, body, place[0], program)),
     ...(body.correction ? [] : moveOf(db, user, before, dates, body.reason)),
+    // The ones of the same series still planned after it take the same name and place.
+    db.prepare(`UPDATE programs SET name = g.name, name_ml = g.name_ml, area_id = g.area_id, unit = g.unit, group_id = g.group_id, department_id = g.department_id
+      FROM (SELECT * FROM programs WHERE id = ?1) g WHERE programs.series_id = g.series_id AND programs.id <> g.id AND programs.date > g.date AND programs.planned = 1 AND programs.ended_at IS NULL AND programs.dropped_at IS NULL
+      AND g.series_id IN (SELECT id FROM program_series WHERE stopped_at IS NULL)`).bind(ids[0]),
   ]);
   return json(await findProgram(db, user, ids[0]));
 });

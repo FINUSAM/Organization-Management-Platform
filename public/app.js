@@ -41,6 +41,14 @@ const showDates = (date, alt) => {
   return !alt ? full(date) : `${date.slice(0, 7) === alt.slice(0, 7) ? day(date) : full(date)} or ${full(alt)}`;
 };
 const dates = (g) => showDates(g.date, g.alt_date);
+// How often a program repeats, in words: "Every week on Friday", "Every month on the 1st and 15th".
+const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const ordinal = (n) => `${n}${n % 10 === 1 && n !== 11 ? 'st' : n % 10 === 2 && n !== 12 ? 'nd' : n % 10 === 3 && n !== 13 ? 'rd' : 'th'}`;
+const listOf = (a) => (a.length > 1 ? `${a.slice(0, -1).join(', ')} and ${a.at(-1)}` : a[0]);
+const repeatText = (r) => (!r ? '' : r.step === 'day' ? (r.every === 1 ? 'Every day' : `Every ${r.every} days`)
+  : r.step === 'week' ? `${r.every === 1 ? 'Every week' : `Every ${r.every} weeks`} on ${listOf(r.days.map((d) => WEEKDAYS[d]))}`
+    : `${r.every === 1 ? 'Every month' : `Every ${r.every} months`} on the ${listOf(r.days.map(ordinal))}`);
+const REPEATS = [['day 1', 'Every day'], ['week 1', 'Every week'], ['week twice', 'Twice a week'], ['week 2', 'Every 2 weeks'], ['month 1', 'Every month'], ['month twice', 'Twice a month'], ['month 3', 'Every 3 months'], ['month 6', 'Every 6 months']];
 const digits = (s) => String(s ?? '').replace(/\D/g, '');
 
 // Must match the desktop breakpoint in app.css.
@@ -992,14 +1000,14 @@ const OUTCOMES = '<button class="btn" data-set="done">Done</button><button class
 async function planSheet(g) {
   for (let now = g; ;) {
     const stage = stageOf(now), mine = edits(now), open = stage === 'planned' || stage === 'running';
-    const todo = await dialog(`${dialogHead(now.name, [placeLabel(now), dates(now), outcome(now)].filter(Boolean).join(' · '))}
+    const todo = await dialog(`${dialogHead(now.name, [placeLabel(now), dates(now), outcome(now), repeatText(now.repeats)].filter(Boolean).join(' · '))}
       ${now.plan_note ? `<p class="prose">${esc(now.plan_note)}</p>` : ''}${stage === 'dropped' && now.drop_reason ? `<p><span class="muted">Why:</span> ${esc(now.drop_reason)}</p>` : ''}
       ${mine && open ? `<div class="outcomes">${OUTCOMES}</div>` : ''}
       ${now.moves.length ? `<div class="moves"><h3>Date changes</h3>${now.moves.map((m) => `<div><span class="grow"><span><b>${esc(showDates(m.from_date, m.from_alt))}</b> to <b>${esc(showDates(m.to_date, m.to_alt))}</b></span><small>${[m.reason, m.by_name, showDate(isoDay(new Date(m.at)))].filter(Boolean).map(esc).join(' · ')}</small></span>${mine ? `<button class="btn square" data-unmove="${m.id}" aria-label="Remove this change from the record">${icon('close')}</button>` : ''}</div>`).join('')}</div>` : ''}
       <div class="menu">${mine && open && now.alt_date ? [now.date, now.alt_date].map((d) => `<button data-settle="${d}"><span class="grow">Settle on ${showDates(d)}</span>${icon('check')}</button>`).join('') : ''}
         ${mine && stage === 'dropped' ? `<button data-to="planned"><span class="grow">Put back in the plan</span>${icon('next')}</button>` : ''}${mine && stage === 'ended' ? `<button data-to="planned"><span class="grow">Not done after all</span>${icon('next')}</button>` : ''}
-        ${mine ? `<button data-edit><span class="grow">Edit</span>${icon('next')}</button>` : ''}<button data-open><span class="grow">Open program</span><span class="muted">${stage === 'ended' && inside(now) ? 'Report' : inside(now) ? 'Calls, tasks, agenda' : 'Calls, agenda'}</span>${icon('next')}</button></div>`, (d, close) => {
-      $$('[data-set], [data-unmove], [data-settle], [data-to], [data-edit], [data-open]', d).forEach((b) => { b.onclick = () => close({ ...b.dataset }); });
+        ${mine && now.repeats ? `<button data-repeat><span class="grow">Repeating</span><span class="muted">Skip or stop</span>${icon('next')}</button>` : ''}${mine ? `<button data-edit><span class="grow">Edit</span>${icon('next')}</button>` : ''}<button data-open><span class="grow">Open program</span><span class="muted">${stage === 'ended' && inside(now) ? 'Report' : inside(now) ? 'Calls, tasks, agenda' : 'Calls, agenda'}</span>${icon('next')}</button></div>`, (d, close) => {
+      $$('[data-set], [data-unmove], [data-settle], [data-to], [data-edit], [data-open], [data-repeat]', d).forEach((b) => { b.onclick = () => close({ ...b.dataset }); });
     });
     if (!todo) return now;
     if ('open' in todo) { visitHash(homeOf(now)); return now; }
@@ -1007,7 +1015,8 @@ async function planSheet(g) {
       if (todo.set) return await setOutcome(now, todo.set) || now;
       if (todo.settle) { now = await savePlan(now, { date: todo.settle, alt_date: '' }); toast(`Settled on ${dates(now)}`); return now; }
       if (todo.to) return await setStage(now, todo.to) || now;
-      if ('edit' in todo) { const r = await programForm(now); return r || now; }
+      if ('edit' in todo) { const r = await programForm(now); if (r && (r.repeats || now.repeats)) go(); return r || now; }
+      if ('repeat' in todo) { if (await repeatDialog(now)) go(); return now; }
       if (todo.unmove) now = await api('DELETE', `/programs/${now.id}/moves/${todo.unmove}`);
     } catch (e) { toast(e.message); return now; }
   }
@@ -1294,6 +1303,33 @@ async function termScreen(id, current) {
   draw();
 }
 
+// What can be done with a program that repeats, apart from changing how often, which is in Edit. Resolves to whether anything changed.
+async function repeatDialog(g) {
+  const open = ['planned', 'running'].includes(stageOf(g));
+  const todo = await dialog(`${dialogHead('Repeating', `${g.name} · ${repeatText(g.repeats)}`)}
+    <p class="muted">Each time is a program of its own. The next ones are planned by themselves.</p>
+    <div class="menu">${open ? `<button data-do="drop"><span class="grow">This one did not happen</span><span class="muted">${esc(dates(g))}</span>${icon('next')}</button>` : ''}
+      <button data-do="skip"><span class="grow">Skip the next ones</span>${icon('next')}</button>
+      <button data-do="stop"><span class="grow">Stop repeating</span>${icon('next')}</button></div>`, (d, close) => { $$('[data-do]', d).forEach((b) => { b.onclick = () => close(b.dataset.do); }); });
+  try {
+    if (todo === 'drop') return !!(await setOutcome(g, 'drop'));
+    if (todo === 'skip') {
+      const r = await dialog(`${dialogHead('Skip the next ones', g.name)}<form class="grid2"><label class="field wide">How many will not be held?<input name="count" type="number" inputmode="numeric" min="1" max="12" value="1" required></label>${REASON}
+        <p class="muted small wide">They stay in the schedule as "Not done". The ones after them are planned as usual.</p><p class="error wide" role="alert"></p><div class="actions wide"><button class="btn primary">Skip them</button></div></form>`,
+      (d, close) => onSubmit($('form', d), async (f) => close(await api('POST', `/programs/${g.id}/skip`, { count: Number(f.count), reason: f.reason }))));
+      if (r) toast(r.skipped.length ? `Skipped: ${r.skipped.map((x) => showDate(x)).join(', ')}` : 'There was nothing to skip');
+      return !!r;
+    }
+    if (todo === 'stop') {
+      if (!(await confirmDialog('Stop repeating?', 'No new ones are added. The ones planned ahead that nothing was done with are removed. This one, and all that were held, stay.', 'Stop repeating'))) return false;
+      await api('PUT', `/programs/${g.id}/repeat`, { repeat: null });
+      toast('It no longer repeats');
+      return true;
+    }
+  } catch (e) { toast(e.message); }
+  return false;
+}
+
 async function programForm(p, start = {}) {
   // Whoever makes programs says who it is for: everyone in a place, or only a group there.
   const asks = !p || p.deletable;
@@ -1301,19 +1337,39 @@ async function programForm(p, start = {}) {
   const under = p?.place === 'all' || !(departments.length || p?.department_id) ? '' : `<label class="field wide">Department (optional)<select name="department_id">${options([...departments, ...(p?.department_id && !departments.some((x) => x.id === p.department_id) ? [{ id: p.department_id, name: p.department }] : [])].map((x) => [String(x.id), x.name]), String(p?.department_id || ''), 'No department')}</select></label>`;
   const everyone = asks && (me.unit ? [[`unit ${me.unit}`, `Everyone in ${me.unit}`]] : [...(me.creates.all && (me.areas?.filter((a) => !a.is_test).length > 1 || p?.place === 'all') ? [['all', 'All areas']] : []), ['area', `Whole area (${me.area.name})`], ...(me.creates.units ? units().map((u) => [`unit ${u}`, u]) : [])]);
   const forWhom = (now) => { const own = groups.filter((x) => x.editable || x.id === p?.group_id); return `<optgroup label="Everyone">${options(everyone, now)}</optgroup><optgroup label="Only a group">${options([...own.map((x) => [`group ${x.id}`, `${groupName(x)} (${x.members.length})`]), ...(p?.group_id && !own.some((x) => x.id === p.group_id) ? [[`group ${p.group_id}`, p.group_name]] : []), ['new', 'New group…']], now)}</optgroup>`; };
+  const rep = p?.repeats, preset = !rep ? '' : rep.step === 'day' ? `day ${rep.every}` : rep.days.length > 1 ? `${rep.step} twice` : `${rep.step} ${rep.every}`;
+  const repeats = `<label class="field wide">Repeats<select name="repeat">${options(REPEATS.some(([k]) => k === preset) || !rep ? REPEATS : [...REPEATS, [preset, repeatText(rep)]], preset, 'Does not repeat')}</select></label>
+    <label class="field wide" data-second hidden><span>And also on</span><select name="second"></select></label>
+    <p class="muted small wide" data-repeats hidden>The next ones are added by themselves as planned programs. Each has its own calls, agenda and report.</p>`;
   const g = p || { date: start.date }, change = p?.date ? `<label class="check wide" data-fix hidden><input type="checkbox" name="correction"><span>The old date was a mistake<small>Then this is not recorded as a change of date.</small></span></label>` : '';
   return dialog(`${dialogHead(p ? 'Edit program' : start.planned ? 'Plan program' : 'New program')}<form class="grid2">
     <label class="field wide">Name<input name="name" value="${esc(p?.name)}" required maxlength="200"></label>
     <label class="field wide">Name in Malayalam (optional)<input name="name_ml" lang="ml" value="${esc(p?.name_ml)}" maxlength="200"></label>
     ${asks ? `<label class="field wide">Who is it for?<select name="for">${forWhom(p ? placeKey(p) : recall('place')?.key)}</select></label>` : ''}${under}
-    ${dateFields(g)}${change}
+    ${dateFields(g)}${change}${repeats}
     <label class="field wide">Note (optional)<input name="plan_note" value="${esc(p?.plan_note)}" maxlength="500"></label>
     ${p ? '' : `<label class="check wide"><input type="checkbox" name="planned"${start.planned ? ' checked' : ''}><span>Plan it for later<small>Callers don't see it until you start it.</small></span></label>`}
     <p class="error wide" role="alert"></p>
     <div class="actions wide">${p?.deletable ? '<button class="btn danger" type="button" data-delete>Delete program</button>' : ''}${start.added ? '<button class="btn" name="next" value="1">Save and add another</button>' : ''}<button class="btn primary">Save</button></div></form>`,
   (d, close) => {
     const form = $('form', d);
-    let another = false;
+    let another = false, repeatChanged = false, kind = '';
+    // "Twice" asks for the other day: a weekday, or a day of the month. The program's own day is always one of the two.
+    const drawRepeat = () => {
+      const v = form.repeat.value, twice = v.endsWith('twice'), week = v.startsWith('week'), date = form.date.value;
+      $('[data-second]', d).hidden = !twice; $('[data-repeats]', d).hidden = !v;
+      if (!twice) { kind = ''; return; }
+      const own = !date ? -1 : week ? new Date(`${date}T00:00`).getDay() : Number(date.slice(8));
+      const kept = kind === v && form.second.value !== '' ? Number(form.second.value) : rep && preset === v ? rep.days.find((x) => x !== own) : undefined;
+      const other = kept !== undefined && kept !== own ? kept : week ? (own + 3) % 7 : own > 15 ? own - 15 : own + 15;
+      kind = v;
+      form.second.innerHTML = options((week ? WEEKDAYS.map((n, i) => [String(i), n]) : Array.from({ length: 31 }, (_, i) => [String(i + 1), `The ${ordinal(i + 1)}`])).filter(([k]) => Number(k) !== own), String(other));
+    };
+    const repeatOf = (f) => { if (!f.repeat) return null; const [step, n] = f.repeat.split(' '); return { step, every: n === 'twice' ? 1 : Number(n), days: n === 'twice' ? [Number(f.second)] : [] }; };
+    form.repeat.onchange = () => { repeatChanged = true; drawRepeat(); };
+    form.second.onchange = () => { repeatChanged = true; };
+    form.date.addEventListener('change', drawRepeat);
+    drawRepeat();
     if (asks) {
       let was = form.for.value;
       form.for.onchange = async () => {
@@ -1327,11 +1383,13 @@ async function programForm(p, start = {}) {
     if (change) form.addEventListener('input', () => { const now = readDateFields(Object.fromEntries(new FormData(form))); $('[data-fix]', d).hidden = now.date === p.date && (now.alt_date || null) === p.alt_date; });
     form.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.matches('input')) another = false; });
     onSubmit(form, async (f) => {
-      const saved = await api(p ? 'PUT' : 'POST', p ? `/programs/${p.id}` : '/programs', { name: f.name, name_ml: f.name_ml, ...readDateFields(f), plan_note: f.plan_note, ...(f.for && (f.for.startsWith('group ') ? { group_id: Number(f.for.slice(6)) } : { place: f.for.split(' ')[0], unit: f.for.slice(5) })), ...(under && { department_id: Number(f.department_id) || null }), ...(p ? { correction: !!f.correction } : { planned: !!f.planned }) });
+      let saved = await api(p ? 'PUT' : 'POST', p ? `/programs/${p.id}` : '/programs', { name: f.name, name_ml: f.name_ml, ...readDateFields(f), plan_note: f.plan_note, ...(f.for && (f.for.startsWith('group ') ? { group_id: Number(f.for.slice(6)) } : { place: f.for.split(' ')[0], unit: f.for.slice(5) })), ...(under && { department_id: Number(f.department_id) || null }), ...(p ? { correction: !!f.correction } : { planned: !!f.planned, repeat: repeatOf(f) }) });
+      // How often it repeats is saved by itself, and only if it was changed here.
+      if (p && repeatChanged) saved = await api('PUT', `/programs/${p.id}/repeat`, { repeat: repeatOf(f) });
       if (!another) return close(saved);
       start.added(saved);
       toast(`${saved.name} added`);
-      form.reset(); $('[name=name]', form).focus();
+      form.reset(); drawRepeat(); $('[name=name]', form).focus();
     });
     if ($('[data-delete]', d)) $('[data-delete]', d).onclick = async () => {
       if (!(await confirmDialog(`Delete ${p.name}?`, 'Its callers, its report and photos, and everything else recorded for it will be deleted. This cannot be undone.', 'Delete program'))) return;
@@ -1602,7 +1660,7 @@ function followSheet(ctx, queue, first, reached, instant) {
   });
 }
 
-const programWhen = (g) => `${placeLabel(g) ? esc(placeLabel(g)) + ' · ' : ''}${dates(g)}${stageOf(g) === 'running' ? '' : ` · ${STAGE[stageOf(g)]}`}`;
+const programWhen = (g) => `${placeLabel(g) ? esc(placeLabel(g)) + ' · ' : ''}${dates(g)}${stageOf(g) === 'running' ? '' : ` · ${STAGE[stageOf(g)]}`}${g.repeats ? ` · ${repeatText(g.repeats)}` : ''}`;
 // The top of each of a program's pages: its name and date, the page's own button, and the switch between pages.
 const programHead = (program, page, action = '') => `<div><a class="back" href="#/programs">${icon('back')}Programs</a><div class="head"><div><h1>${esc(program.name)}</h1>${inMalayalam(program)}<p class="muted" id="when">${programWhen(program)}</p></div>
       ${action}</div></div>
@@ -1773,10 +1831,11 @@ async function programScreen(id, current) {
   };
   if ($('#status')) $('#status').onclick = (e) => { const b = e.target.closest('[data-stage]'); if (b) moveTo(b.dataset.stage); };
   $('#more').onclick = async () => {
-    const todo = await dialog(`${dialogHead(program.name)}<div class="menu">${mine ? `<button data-do="edit"><span class="grow">Edit program</span>${icon('next')}</button><button data-do="message"><span class="grow">WhatsApp message</span><span class="muted">${program.message || program.reminder ? 'Set' : 'Not set'}</span>${icon('next')}</button>` : ''}${Object.entries(!mine ? {} : { planned: { running: 'Start program' }, running: { ended: 'End program', planned: 'Move back to planned' }, dropped: { planned: 'Put back in the plan' }, ended: { running: 'Open again' } }[stageOf(program)]).map(([to, label]) => `<button data-do="${to}"><span class="grow">${label}</span>${icon('next')}</button>`).join('')}<button data-do="export"><span class="grow">Download Excel</span><span class="muted">${plural(visible().length)}</span></button></div>`,
+    const todo = await dialog(`${dialogHead(program.name)}<div class="menu">${mine ? `<button data-do="edit"><span class="grow">Edit program</span>${icon('next')}</button><button data-do="message"><span class="grow">WhatsApp message</span><span class="muted">${program.message || program.reminder ? 'Set' : 'Not set'}</span>${icon('next')}</button>${program.repeats ? `<button data-do="repeat"><span class="grow">Repeating</span><span class="muted">Skip or stop</span>${icon('next')}</button>` : ''}` : ''}${Object.entries(!mine ? {} : { planned: { running: 'Start program' }, running: { ended: 'End program', planned: 'Move back to planned' }, dropped: { planned: 'Put back in the plan' }, ended: { running: 'Open again' } }[stageOf(program)]).map(([to, label]) => `<button data-do="${to}"><span class="grow">${label}</span>${icon('next')}</button>`).join('')}<button data-do="export"><span class="grow">Download Excel</span><span class="muted">${plural(visible().length)}</span></button></div>`,
       (d, close) => { $$('[data-do]', d).forEach((b) => { b.onclick = () => close(b.dataset.do); }); });
     if (todo === 'export') exportExcel();
     if (todo === 'message') messageDialog(program, visible()[0] || pool()[0]);
+    if (todo === 'repeat' && await repeatDialog(program)) go();
     if (todo in STAGE) moveTo(todo);
     if (todo === 'edit') { const r = await programForm(program); if (r) r.deleted ? visitHash('#/programs') : go(); }
   };

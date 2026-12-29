@@ -178,7 +178,7 @@ try {
   });
   await check('reasons: each area keeps a list, and one can be put on a "not coming" entry', async () => {
     const list = async () => (await admin('GET', '/reasons')).data;
-    assert.deepEqual((await list()).map((r) => r.name), ['Genuine reason', 'Not in town', 'Priority Issue']);
+    assert.deepEqual((await list()).map((r) => r.name), ['Genuine reason', 'Not in town', 'Not well', 'Academic commitments', 'Examination', 'Family issue', 'Personal reasons', 'On Work', 'Priority Issue']);
     const added = (await admin('POST', '/reasons', { name: ' Exam ' })).data; assert.equal(added.name, 'Exam');
     assert.equal((await admin('POST', '/reasons', { name: 'exam' })).status, 409);
     assert.equal((await admin('POST', '/reasons', { name: ' ' })).status, 400);
@@ -511,7 +511,7 @@ try {
       seen: [['GET', '/programs'], ['GET', '/terms'], ['GET', '/responsibilities'], ['GET', '/reasons']],
       program: (id) => [['GET', `/programs/${id}`], ['GET', `/programs/${id}/team`], ['GET', `/programs/${id}/agenda`], ['GET', `/programs/${id}/report`],
         ['PUT', `/programs/${id}`, {}], ['PUT', `/programs/${id}/stage`, {}], ['DELETE', `/programs/${id}/moves/9999`], ['PUT', `/programs/${id}/entries`, {}], ['PUT', `/programs/${id}/report`, {}], ['POST', `/programs/${id}/photos`, {}],
-        ['PUT', `/programs/${id}/team`, {}], ['PUT', `/programs/${id}/needed`, {}], ['PUT', `/programs/${id}/messages`, {}], ['POST', `/programs/${id}/agenda`, {}], ['PUT', `/programs/${id}/agenda/order`, {}],
+        ['PUT', `/programs/${id}/team`, {}], ['PUT', `/programs/${id}/needed`, {}], ['PUT', `/programs/${id}/messages`, {}], ['PUT', `/programs/${id}/repeat`, {}], ['POST', `/programs/${id}/skip`, {}], ['POST', `/programs/${id}/agenda`, {}], ['PUT', `/programs/${id}/agenda/order`, {}],
         ['POST', `/programs/${id}/log`, { person_ids: [93], kind: 'message' }], ['POST', `/programs/${id}/log`, { person_ids: [93], kind: 'attended' }]],
       items: [['GET', `/photos/${photo}/no`], ['PUT', `/agenda/${item}`, { title: 'Opening' }]],
     };
@@ -991,6 +991,53 @@ try {
     const left = (await admin('DELETE', `/departments/${edu.id}`)).data; assert.ok(!left.some((d) => d.id === edu.id)); assert.equal((await admin('GET', `/programs/${circle}`)).data.department, null);
     assert.equal((await L('GET', '/programs')).status, 403); assert.deepEqual((await L('GET', '/me')).data.user.departments, []);
     await admin('PUT', '/area', { area_id: home.id }); await statusOf(admin, [['DELETE', `/areas/${area}`, undefined, 200]]);
+  });
+  await check('repeating: the next ones are planned by themselves, and can be skipped, changed or stopped', async () => {
+    const day = (n) => new Date(Date.now() + 330 * 60000 + n * 864e5).toISOString().slice(0, 10), weekday = new Date(day(0)).getUTCDay();
+    const made = await admin('POST', '/programs', { name: 'Weekly circle', date: day(0), repeat: { step: 'week', every: 1 } });
+    assert.equal(made.status, 201); assert.deepEqual(made.data.repeats, { step: 'week', every: 1, days: [weekday] });
+    const mine = async (name = /^Weekly/) => (await admin('GET', '/programs')).data.filter((g) => name.test(g.name)).sort((a, b) => a.date.localeCompare(b.date));
+    let list = await mine();
+    assert.deepEqual(list.map((g) => [g.date, g.planned]), [[day(0), 0], [day(7), 1], [day(14), 1], [day(21), 1]]);
+    assert.deepEqual((await mine()).map((g) => g.id), list.map((g) => g.id), 'opening the list again adds nothing');
+    for (const bad of [{ step: 'year', every: 1 }, { step: 'week', every: 0 }, { step: 'week', every: 1, days: [9] }, { every: 1 }])
+      assert.equal((await admin('POST', '/programs', { name: 'Bad', date: day(0), repeat: bad })).status, 400, JSON.stringify(bad));
+    assert.equal((await admin('POST', '/programs', { name: 'Bad', date: day(0).slice(0, 7), repeat: { step: 'day', every: 1 } })).status, 400);
+    assert.equal((await mine(/^Bad/)).length, 0);
+    // The next two will not be held: they stay as "not done", and two more are planned after them.
+    const skip = await admin('POST', `/programs/${list[0].id}/skip`, { count: 2, reason: 'Exams' });
+    assert.deepEqual(skip.data.skipped, [day(7), day(14)]);
+    assert.equal((await admin('POST', `/programs/${list[0].id}/skip`, { count: 0 })).status, 400);
+    list = await mine();
+    assert.deepEqual(list.map((g) => [g.date, !!g.dropped_at]), [[day(0), false], [day(7), true], [day(14), true], [day(21), false], [day(28), false], [day(35), false]]);
+    assert.equal(list[1].drop_reason, 'Exams');
+    // A new name goes to the ones still planned after it.
+    await admin('PUT', `/programs/${list[0].id}`, { name: 'Weekly study', date: day(0) });
+    assert.deepEqual((await mine()).map((g) => g.name), ['Weekly study', 'Weekly circle', 'Weekly circle', 'Weekly study', 'Weekly study', 'Weekly study']);
+    // Twice a week from the one three weeks on: the untouched plans after it are replaced.
+    const other = (weekday + 3) % 7, later = list[3];
+    const twice = await admin('PUT', `/programs/${later.id}/repeat`, { repeat: { step: 'week', every: 1, days: [other] } });
+    assert.deepEqual(twice.data.repeats, { step: 'week', every: 1, days: [weekday, other].sort() });
+    list = await mine();
+    assert.equal(list[0].repeats, null, 'the earlier ones no longer repeat');
+    const after = list.filter((g) => g.date > later.date);
+    assert.equal(after.length, 7); assert.ok(after.every((g) => g.planned && [weekday, other].includes(new Date(g.date).getUTCDay())));
+    // Stopping removes the plans nobody touched, and keeps one that has something in it.
+    await admin('POST', `/programs/${after[1].id}/agenda`, { title: 'Talk' });
+    assert.equal((await admin('PUT', `/programs/${later.id}/repeat`, { repeat: null })).data.repeats, null);
+    list = await mine();
+    assert.deepEqual(list.filter((g) => g.date > later.date).map((g) => g.id), [after[1].id]);
+    assert.equal((await admin('POST', `/programs/${later.id}/skip`, { count: 1 })).status, 400);
+    // The 31st of every month falls on the last day of a shorter month.
+    const year = Number(day(0).slice(0, 4)) + 1, feb = new Date(Date.UTC(year, 2, 0)).toISOString().slice(0, 10);
+    await admin('POST', '/programs', { name: 'Month end', date: `${year}-01-31`, planned: true, repeat: { step: 'month', every: 1 } });
+    assert.deepEqual((await mine(/^Month end/)).map((g) => g.date), [`${year}-01-31`, feb, `${year}-03-31`]);
+    const every = await admin('POST', '/programs', { name: 'Each day', date: day(0), repeat: { step: 'day', every: 1 } });
+    assert.deepEqual((await mine(/^Each day/)).map((g) => g.date), [0, 1, 2, 3, 4, 5, 6].map(day));
+    for (const g of [...await mine(), ...await mine(/^Month end/)]) await admin('DELETE', `/programs/${g.id}`);
+    await admin('PUT', `/programs/${every.data.id}/repeat`, { repeat: null });
+    assert.deepEqual((await mine(/^Each day/)).map((g) => g.date), [day(0)]);
+    await admin('DELETE', `/programs/${every.data.id}`);
   });
   await check('links: each site gives the address that shows the post, and what its page says is read', async () => {
     const of = (u) => { const l = linkOf(u); return [l.site, l.url, l.embed && new URL(l.embed).hostname, l.shape]; };
