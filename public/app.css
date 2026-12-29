@@ -91,6 +91,7 @@ textarea { min-height: 5.5rem; resize: vertical; }
 .texts textarea { field-sizing: content; line-height: 1.45; } .reads { display: grid; gap: .5rem; } .reads > div { display: grid; gap: .4rem; justify-items: start; } .reads p { margin: 0; }
 .bubble { background: var(--soft); border-radius: 1rem 1rem 1rem .3rem; padding: .7rem .95rem; white-space: pre-wrap; overflow-wrap: anywhere; max-width: 100%; }
 .pickf.on { border-color: var(--ink); font-weight: 600; }
+.roll { margin: 0; padding-left: 2rem; display: grid; gap: .45rem; }
 .pick.members { height: calc(92dvh - 23.5rem); min-height: 11rem; } .members [aria-pressed=false] .icon { visibility: hidden; }
 .over.grouprow { padding: 0; gap: .25rem; } .grouprow .open { flex: 1; min-width: 0; display: flex; align-items: center; gap: .75rem; padding: .8rem 0; min-height: 4.1rem; border: 0; background: none; text-align: left; } .grouprow .open:disabled { opacity: 1; color: inherit; cursor: default; }
 .grouprow .link { flex: none; color: var(--muted); padding: 0 0 0 .75rem; }

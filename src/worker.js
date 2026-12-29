@@ -261,17 +261,33 @@ route('GET', '/people', 'names', async ({ db, user }) => {
 // Those of the area and of their own unit, with whoever is in them among the people they work with.
 
 const groupQueries = (db, user) => [
-  db.prepare(`SELECT id, name, unit, (SELECT COUNT(*) FROM programs WHERE group_id = g.id) AS programs FROM people_groups g
-    WHERE area_id = ? AND (?2 IS NULL OR unit IS NULL OR unit = ?2) ORDER BY unit IS NOT NULL, unit, name`).bind(user.area.id, user.unit),
+  db.prepare(`SELECT id, name, unit, auto, (SELECT COUNT(*) FROM programs WHERE group_id = g.id) AS programs FROM people_groups g
+    WHERE area_id = ? AND (?2 IS NULL OR unit IS NULL OR unit = ?2) ORDER BY unit IS NOT NULL, unit, auto IS NULL, name`).bind(user.area.id, user.unit),
   db.prepare(`SELECT m.group_id, m.person_id FROM people_group_members m JOIN people p ON p.id = m.person_id WHERE ${inScope(user, 'p')}`),
 ];
 // Whoever may make programs somewhere also says which groups there are.
 const readGroups = (user, [groups, members]) => groups.results.map((g) => ({ ...g, editable: mayPlace(user, user.area.id, g.unit), members: members.results.filter((m) => m.group_id === g.id).map((m) => m.person_id) }));
 const listGroups = async (db, user) => readGroups(user, await db.batch(groupQueries(db, user)));
 const findGroup = async (db, user, id) => {
-  const g = await db.prepare('SELECT id, name, unit FROM people_groups WHERE id = ?1 AND area_id = ?2 AND (?3 IS NULL OR unit IS NULL OR unit = ?3)').bind(id, user.area.id, user.unit).first() || fail(404, 'That group no longer exists.');
-  return mayPlace(user, user.area.id, g.unit) ? g : fail(403, 'You do not have access to change this group.');
+  const g = await db.prepare('SELECT id, name, unit, auto FROM people_groups WHERE id = ?1 AND area_id = ?2 AND (?3 IS NULL OR unit IS NULL OR unit = ?3)').bind(id, user.area.id, user.unit).first() || fail(404, 'That group no longer exists.');
+  if (!mayPlace(user, user.area.id, g.unit)) fail(403, 'You do not have access to change this group.');
+  return g.auto ? fail(400, 'The app keeps this group by itself, so it cannot be changed by hand.') : g;
 };
+// The groups the app keeps: everyone who is marked as attended in at least one program, for each area and each of its units.
+// Run after anything that can change that: attendance, where someone is, and which areas and units there are.
+const KEEPS = /\/(people|units|areas)(\/|$)|\/programs\/\d+(\/(log|undo))?$/;
+const ATTENDED = "(SELECT person_id FROM entries WHERE status = 'attended')";
+const activeGroups = (db) => [
+  "INSERT OR IGNORE INTO people_groups (area_id, unit, name, auto) SELECT a.id, NULL, 'Area active cadres', 'active' FROM areas a WHERE NOT EXISTS (SELECT 1 FROM people_groups g WHERE g.area_id = a.id AND g.auto = 'active' AND g.unit IS NULL)",
+  "INSERT OR IGNORE INTO people_groups (area_id, unit, name, auto) SELECT u.area_id, u.name, u.name || ' active cadres', 'active' FROM units u WHERE NOT EXISTS (SELECT 1 FROM people_groups g WHERE g.area_id = u.area_id AND g.auto = 'active' AND g.unit = u.name)",
+  // A unit that got a new name.
+  "UPDATE OR IGNORE people_groups SET name = unit || ' active cadres' WHERE auto = 'active' AND unit IS NOT NULL AND name COLLATE BINARY <> unit || ' active cadres'",
+  // Out: whoever is no longer marked as attended anywhere, or has left that area or unit.
+  `DELETE FROM people_group_members WHERE group_id IN (SELECT id FROM people_groups WHERE auto = 'active') AND (person_id NOT IN ${ATTENDED}
+    OR NOT EXISTS (SELECT 1 FROM people p JOIN people_groups g ON g.id = people_group_members.group_id WHERE p.id = people_group_members.person_id AND p.area_id = g.area_id AND (g.unit IS NULL OR g.unit = p.unit)))`,
+  `INSERT OR IGNORE INTO people_group_members (group_id, person_id) SELECT g.id, p.id FROM people p JOIN people_groups g ON g.auto = 'active' AND g.area_id = p.area_id AND (g.unit IS NULL OR g.unit = p.unit)
+    WHERE p.id IN ${ATTENDED}`,
+].map((sql) => db.prepare(sql));
 // Puts exactly these people in it. Anyone who is not in its area or unit is left out.
 const fillGroup = (db, user, { id, unit }, people) => [
   db.prepare('DELETE FROM people_group_members WHERE group_id = ?').bind(id),
@@ -1569,6 +1585,7 @@ async function handle(req, env) {
     if (seen) return new Response(seen.body, { status: seen.status, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } });
   }
   const res = await match.handler(ctx);
+  if (res.ok && req.method !== 'GET' && KEEPS.test(url.pathname) && (!url.pathname.endsWith('/log') || body.kind === 'attended')) await db.batch(activeGroups(db));
   if (user) res.headers.set('X-Access', user.tag);
   if (op && res.ok) {
     await db.prepare('INSERT OR IGNORE INTO ops (id, person_id, status, body) VALUES (?, ?, ?, ?)').bind(op, user.id, res.status, await res.clone().text()).run();

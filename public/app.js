@@ -655,7 +655,7 @@ const moveDialogFor = (p) => dialog(`${dialogHead('Move to another area', p.name
 
 // Who a program is for, said only when it is not what this person would expect.
 const placeLabel = (g) => [placeName(g), g.department].filter(Boolean).join(' · ');
-const placeName = (g) => (g.group_id ? [g.group_name, !me.unit && g.unit].filter(Boolean).join(', ') : g.place === 'all' ? 'All areas' : me.unit ? (g.place === 'area' ? 'Area' : '') : g.place === 'unit' ? g.unit : '');
+const placeName = (g) => (g.group_id ? [g.group_name, !me.unit && g.unit && !saysUnit(g.group_name, g.unit) && g.unit].filter(Boolean).join(', ') : g.place === 'all' ? 'All areas' : me.unit ? (g.place === 'area' ? 'Area' : '') : g.place === 'unit' ? g.unit : '');
 // A choice above the programs of whose to show, when there are more than one kind: of a place, or of a department.
 // On the lists (own), someone in a unit starts with their unit's programs and those of a department they lead;
 // the area's are a choice away. The calendar starts with them all.
@@ -2660,7 +2660,15 @@ async function personForm(p) {
 
 const peopleSwitch = (on) => { const tabs = [can.people() && ['people', 'Everyone'], ['groups', 'Groups'], can.logins() && ['logins', 'Logins']].filter(Boolean);
   return tabs.length < 2 ? '' : `<nav class="switch" aria-label="People">${tabs.map(([k, label]) => `<a href="#/${k}"${k === on ? ' aria-current="page"' : ''}>${label}</a>`).join('')}</nav>`; };
-const groupName = (g) => (g.unit && !me.unit ? `${g.name}, ${g.unit}` : g.name);
+const saysUnit = (name, unit) => (name || '').toLowerCase().includes(unit.toLowerCase());
+const groupName = (g) => (g.unit && !me.unit && !saysUnit(g.name, g.unit) ? `${g.name}, ${g.unit}` : g.name);
+// A group the app keeps by itself is only looked at: who is in it, and why.
+const keptDialog = (g) => {
+  const who = people.filter((p) => g.members.includes(p.id));
+  return dialog(`${dialogHead(groupName(g), plural(who.length))}
+    <p class="muted">The app keeps this group. Everyone who is marked as attended in at least one program is in it. It cannot be changed by hand.</p>
+    ${who.length ? `<ol class="roll">${who.map((p) => `<li>${esc(p.name)}${g.unit ? '' : ` <span class="muted small">${esc(p.unit)}</span>`}</li>`).join('')}</ol>` : '<p class="muted">Nobody has attended a program yet.</p>'}`);
+};
 const groupsOf = (p) => groups.filter((g) => g.members.includes(p.id));
 
 // A group's name and who is in it. Without one it makes a new group. Resolves to the group, or nothing.
@@ -2708,11 +2716,12 @@ async function groupsScreen(_, current) {
   if (!current()) return;
   const makes = can.create();
   frame('people', `<div class="head"><h1>People</h1>${makes ? '<button class="btn primary" id="add">New group</button>' : ''}</div>${peopleSwitch('groups')}
-    <p class="muted">For programs that need only some people, such as a committee meeting.${makes ? ' Choose the group under "Who is it for?" when you make or edit the program.' : ''}</p><div id="groups"></div>`);
+    <p class="muted">For programs that need only some people, such as a committee meeting.${makes ? ' Choose the group under "Who is it for?" when you make or edit the program.' : ''} The app keeps the "active cadres" groups itself: whoever has attended a program.</p><div id="groups"></div>`);
   const draw = () => {
     $('#groups').innerHTML = groups.map((g) => {
       const who = people.filter((p) => g.members.includes(p.id)).map((p) => p.name);
-      return `<div class="over grouprow"><button class="open" data-id="${g.id}"${g.editable ? '' : ' disabled'}><span class="grow"><span class="name">${esc(groupName(g))}</span><small>${esc(who.length > 4 ? `${who.slice(0, 3).join(', ')} and ${who.length - 3} more` : who.join(', ') || (me.unit && !g.unit ? 'Nobody from your unit' : 'Nobody yet'))}</small></span><span class="tag">${plural(who.length)}</span>${g.editable ? icon('next') : ''}</button>${who.length ? `<button class="link" data-copy="${g.id}" aria-label="Copy the names in ${esc(groupName(g))}">Copy</button>` : ''}</div>`;
+      const opens = g.auto ? who.length > 0 : g.editable;
+      return `<div class="over grouprow"><button class="open" data-id="${g.id}"${opens ? '' : ' disabled'}><span class="grow"><span class="name">${esc(groupName(g))}</span><small>${g.auto ? 'Kept by the app · ' : ''}${esc(who.length > 4 ? `${who.slice(0, 3).join(', ')} and ${who.length - 3} more` : who.join(', ') || (g.auto ? 'nobody has attended yet' : me.unit && !g.unit ? 'Nobody from your unit' : 'Nobody yet'))}</small></span><span class="tag">${plural(who.length)}</span>${opens ? icon('next') : ''}</button>${who.length ? `<button class="link" data-copy="${g.id}" aria-label="Copy the names in ${esc(groupName(g))}">Copy</button>` : ''}</div>`;
     }).join('') || `<p class="empty">No groups yet.${makes ? ' Add one, such as Samithi or Secretariat.' : ''}</p>`;
   };
   // The names, numbered and one on each line, go straight to the clipboard, ready to paste into a chat.
@@ -2722,7 +2731,8 @@ async function groupsScreen(_, current) {
     else textDialog(text, { title: groupName(g) });
   };
   $('#groups').onclick = async (e) => { const c = e.target.closest('[data-copy]'); if (c) return copyNames(groups.find((g) => g.id === Number(c.dataset.copy)));
-    const b = e.target.closest('[data-id]'); if (b && (await groupDialog(groups.find((g) => g.id === Number(b.dataset.id)))) && current()) draw(); };
+    const b = e.target.closest('[data-id]'), g = b && groups.find((x) => x.id === Number(b.dataset.id)); if (g?.auto) return keptDialog(g);
+    if (b && (await groupDialog(g)) && current()) draw(); };
   if (makes) $('#add').onclick = async () => { if ((await groupDialog()) && current()) draw(); };
   draw();
 }

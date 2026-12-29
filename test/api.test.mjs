@@ -876,7 +876,7 @@ try {
   await check('groups: a program for a group has only its people, and someone can be in several', async () => {
     const area = (await admin('POST', '/areas', { name: 'Groups', is_test: true })).data.id; await admin('PUT', '/area', { area_id: area });
     const reg = (await admin('GET', '/people')).data, ids = reg.people.map((p) => p.id), [boss, runner, uAdmin] = reg.people, of = (d, id) => d.groups.find((g) => g.id === id), groups = async (who = admin) => (await who('GET', '/people')).data.groups;
-    assert.deepEqual(reg.groups.map((g) => [g.name, g.members.length, g.programs, g.editable]), [['AP AS AJS', 3, 1, true], ['Samithi', 8, 1, true]]);
+    assert.deepEqual(reg.groups.filter((g) => !g.auto).map((g) => [g.name, g.members.length, g.programs, g.editable]), [['AP AS AJS', 3, 1, true], ['Samithi', 8, 1, true]]);
     const made = (await admin('POST', '/groups', { name: ' Secretariat ', person_ids: [ids[4], ids[5], ids[6], ids[6], 57, 'x'] })).data, G = made.id; assert.deepEqual(of(made, G).members.sort(), [ids[4], ids[5], ids[6]].sort());
     const two = (await admin('POST', '/groups', { name: 'Media team', person_ids: [ids[6]] })).data; assert.equal(two.groups.filter((g) => g.members.includes(ids[6])).length >= 2, true); // in both at once
     await statusOf(admin, [['POST', '/groups', { name: 'secretariat' }, 409], ['POST', '/groups', { name: '' }, 400], ['PUT', `/groups/${two.id}`, { name: 'Secretariat' }, 409], ['PUT', '/groups/9999', { name: 'x' }, 404], ['PUT', `/groups/${two.id}`, { name: 'Media' }, 200], ['DELETE', `/groups/${two.id}`, undefined, 200], ['POST', '/programs', { name: 'x', group_id: two.id }, 400]]);
@@ -899,7 +899,7 @@ try {
     const own = reg.people.filter((p) => p.unit === uAdmin.unit), other = reg.people.find((p) => p.unit !== uAdmin.unit), theirs = (await admin('POST', '/groups', { name: 'Unit team', unit: other.unit, person_ids: [other.id] })).data.id;
     await admin('PUT', `/people/${uAdmin.id}/access`, { can_login: true, role: 'unit_admin', password: 'group-pass-1' }); await admin('PUT', `/people/${runner.id}/access`, { can_login: true, role: 'area_manager', password: 'group-pass-2' });
     const unit = client(), manager = client(); await unit('POST', '/login', { phone: uAdmin.phone, password: 'group-pass-1' }); await manager('POST', '/login', { phone: runner.phone, password: 'group-pass-2' });
-    const seen = await groups(unit); assert.ok(!seen.some((x) => x.id === theirs)); assert.ok(seen.every((x) => !x.editable && x.members.every((id) => own.some((p) => p.id === id))));
+    const seen = await groups(unit); assert.ok(!seen.some((x) => x.id === theirs)); assert.ok(seen.every((x) => (x.auto || !x.editable) && x.members.every((id) => own.some((p) => p.id === id))));
     const mine = (await unit('POST', '/groups', { name: 'Unit team', unit: other.unit, person_ids: [own[0].id, own[1].id, other.id] })).data; assert.deepEqual((({ unit, members, editable }) => [unit, members.length, editable])(of(mine, mine.id)), [uAdmin.unit, 2, true]);
     await statusOf(unit, [['PUT', `/groups/${G}`, { name: 'x' }, 403], ['DELETE', `/groups/${G}`, undefined, 403], ['PUT', `/groups/${theirs}`, { name: 'x' }, 404], ['POST', '/programs', { name: 'x', group_id: G }, 403], ['POST', '/programs', { name: 'x', group_id: theirs }, 403]]);
     const small = (await unit('POST', '/programs', { name: 'Unit team meeting', group_id: mine.id })).data; assert.deepEqual([small.place, small.unit, small.group_id], ['unit', uAdmin.unit, mine.id]); assert.equal((await unit('GET', '/programs')).data.find((x) => x.id === small.id).total, 2);
@@ -908,7 +908,7 @@ try {
     await admin('PUT', `/groups/${G}`, { person_ids: [own[0].id] }); await admin('PUT', `/people/${own[0].id}`, { ...own[0], unit: other.unit });
     const moved = await groups(); assert.ok(!moved.find((x) => x.id === mine.id).members.includes(own[0].id)); assert.ok(moved.find((x) => x.id === G).members.includes(own[0].id));
     const u = (await admin('GET', '/units')).data.find((x) => x.name === uAdmin.unit); await admin('PUT', `/units/${u.id}`, { name: 'Renamed' }); assert.equal((await groups()).find((x) => x.id === mine.id).unit, 'Renamed');
-    await admin('PUT', '/area', { area_id: home.id }); assert.deepEqual(await groups(), []); await statusOf(admin, [['PUT', `/groups/${G}`, { name: 'x' }, 404], ['POST', '/programs', { name: 'x', group_id: G }, 400], ['DELETE', `/areas/${area}`, undefined, 200]]);
+    await admin('PUT', '/area', { area_id: home.id }); assert.deepEqual((await groups()).filter((x) => !x.auto), []); await statusOf(admin, [['PUT', `/groups/${G}`, { name: 'x' }, 404], ['POST', '/programs', { name: 'x', group_id: G }, 400], ['DELETE', `/areas/${area}`, undefined, 200]]);
   });
   await check('tasks: a day and someone responsible for each, followed up by them or by whoever runs the program', async () => {
     const area = (await admin('POST', '/areas', { name: 'Tasks', is_test: true })).data.id; await admin('PUT', '/area', { area_id: area });
@@ -1038,6 +1038,36 @@ try {
     await admin('PUT', `/programs/${every.data.id}/repeat`, { repeat: null });
     assert.deepEqual((await mine(/^Each day/)).map((g) => g.date), [day(0)]);
     await admin('DELETE', `/programs/${every.data.id}`);
+  });
+  await check('active cadres: the app keeps a group of everyone who has attended, for the area and each unit', async () => {
+    const area = (await admin('POST', '/areas', { name: 'Active', is_test: true })).data.id; await admin('PUT', '/area', { area_id: area });
+    const load = async (who = admin) => (await who('GET', '/people')).data, kept = (d) => d.groups.filter((g) => g.auto), reg = await load(), units = [...new Set(reg.people.map((p) => p.unit))].sort();
+    const came = (await Promise.all((await admin('GET', '/programs')).data.map(async (g) => (await admin('GET', `/programs/${g.id}`)).data.entries.filter((e) => e.status === 'attended').map((e) => e.person_id)))).flat();
+    const expected = new Set(came), whole = kept(reg).find((g) => !g.unit);
+    assert.deepEqual(kept(reg).map((g) => g.name), ['Area active cadres', ...units.map((u) => `${u} active cadres`)]);
+    assert.ok(expected.size > 0); assert.deepEqual([...whole.members].sort(), [...expected].sort());
+    for (const g of kept(reg).filter((x) => x.unit)) assert.deepEqual([...g.members].sort(), reg.people.filter((p) => p.unit === g.unit && expected.has(p.id)).map((p) => p.id).sort(), g.name);
+    // Nobody changes one by hand, but a program can be for it.
+    await statusOf(admin, [['PUT', `/groups/${whole.id}`, { name: 'x' }, 400], ['PUT', `/groups/${whole.id}`, { person_ids: [] }, 400], ['DELETE', `/groups/${whole.id}`, undefined, 400]]);
+    const fresh = reg.people.find((p) => !expected.has(p.id)), other = units.find((u) => u !== fresh.unit), of = async (unit) => kept(await load()).find((g) => (g.unit || null) === unit).members.includes(fresh.id);
+    const g = (await admin('POST', '/programs', { name: 'For the active', group_id: whole.id })).data, P = `/programs/${g.id}`;
+    assert.equal((await admin('GET', '/programs')).data.find((x) => x.id === g.id).total, expected.size);
+    assert.equal((await admin('POST', `${P}/log`, { person_ids: [fresh.id], kind: 'coming' })).status, 403, 'not in it yet');
+    // Attending once puts someone in, for the area and their unit; taking it back takes them out.
+    const open = (await admin('POST', '/programs', { name: 'Open to all' })).data, O = `/programs/${open.id}`;
+    await admin('POST', `${O}/log`, { person_ids: [fresh.id], kind: 'coming' }); assert.deepEqual([await of(null), await of(fresh.unit)], [false, false]);
+    const mark = await admin('POST', `${O}/log`, { person_ids: [fresh.id], kind: 'attended' });
+    assert.deepEqual([await of(null), await of(fresh.unit), await of(other)], [true, true, false]);
+    assert.equal((await admin('POST', `${P}/log`, { person_ids: [fresh.id], kind: 'coming' })).status, 200);
+    // Moving to another unit moves them between the units' groups.
+    await admin('PUT', `/people/${fresh.id}`, { ...fresh, unit: other }); assert.deepEqual([await of(null), await of(fresh.unit), await of(other)], [true, false, true]);
+    await admin('POST', `${O}/undo`, { event_ids: mark.data.event_ids }); assert.deepEqual([await of(null), await of(other)], [false, false]);
+    // A new unit gets its group, and a new name is followed.
+    const list = (await admin('POST', '/units', { name: 'Hillside' })).data, made = list.find((u) => u.name === 'Hillside');
+    assert.ok(kept(await load()).some((x) => x.name === 'Hillside active cadres' && x.members.length === 0));
+    await admin('PUT', `/units/${made.id}`, { name: 'Hilltop east' }); assert.ok(kept(await load()).some((x) => x.name === 'Hilltop east active cadres' && x.unit === 'Hilltop east'));
+    await admin('DELETE', `/units/${made.id}`); assert.ok(!kept(await load()).some((x) => x.unit === 'Hilltop east'));
+    await admin('PUT', '/area', { area_id: home.id }); await statusOf(admin, [['DELETE', `/areas/${area}`, undefined, 200]]);
   });
   await check('links: each site gives the address that shows the post, and what its page says is read', async () => {
     const of = (u) => { const l = linkOf(u); return [l.site, l.url, l.embed && new URL(l.embed).hostname, l.shape]; };
