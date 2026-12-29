@@ -149,7 +149,7 @@ function follow(op, b, events, entryOf) {
   if (op.type === 'undo') for (let i = events.length - 1; i >= 0; i--) {
     if (events[i].program_id === P && b.event_ids.includes(events[i].id)) { touched.add(events[i].person_id); events.splice(i, 1); }
   }
-  if (op.type === 'note') { const v = events.find((x) => x.program_id === P && x.id === b.event_id); if (v) v.note = clean(b.note); }
+  if (op.type === 'note') { const v = events.find((x) => x.program_id === P && x.id === b.event_id); if (v) 'reason_id' in b ? v.reason_id = b.reason_id : v.note = clean(b.note); }
   if (op.type === 'assign') for (const pid of b.person_ids) { const e = entryOf(pid); if (e && 'caller_id' in e) e.caller_id = b.caller_id; }
   events.sort(order);
   for (const pid of touched) Object.assign(entryOf(pid), statusOf(events.filter((v) => v.program_id === P && v.person_id === pid)));
@@ -217,7 +217,7 @@ function describe(op) {
   switch (op.type) {
     case 'log': return `${kinds[b.kind] || b.kind}: ${many(b.person_ids)}`;
     case 'undo': return 'Removed an entry';
-    case 'note': return 'Note on an entry';
+    case 'note': return 'reason_id' in b ? 'Reason for not coming' : 'Note on an entry';
     case 'assign': return `Caller for ${many(b.person_ids)}`;
     case 'team': return `${duty()}: ${b.on ? 'added' : 'removed'} ${name(b.person_id)}`;
     case 'needed': return `${duty()}: ${b.needed ? 'needed again' : 'not needed'}`;

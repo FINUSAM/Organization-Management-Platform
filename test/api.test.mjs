@@ -176,6 +176,35 @@ try {
     assert.equal(e.status, 'attended'); assert.equal(e.caller_id, C);
     assert.equal((await caller('GET', '/my-calls')).data.rows.find((r) => r.id === 57).status, 'attended');
   });
+  await check('reasons: each area keeps a list, and one can be put on a "not coming" entry', async () => {
+    const list = async () => (await admin('GET', '/reasons')).data;
+    assert.deepEqual((await list()).map((r) => r.name), ['Genuine reason', 'Not in town', 'Priority Issue']);
+    const added = (await admin('POST', '/reasons', { name: ' Exam ' })).data; assert.equal(added.name, 'Exam');
+    assert.equal((await admin('POST', '/reasons', { name: 'exam' })).status, 409);
+    assert.equal((await admin('POST', '/reasons', { name: ' ' })).status, 400);
+    assert.equal((await admin('PUT', `/reasons/${added.id}`, { name: 'Class or exam' })).data.name, 'Class or exam');
+    assert.equal((await admin('PUT', '/reasons/999999', { name: 'X' })).status, 404);
+    for (const [m, p, b] of [['POST', '/reasons', { name: 'x' }], ['PUT', `/reasons/${added.id}`, { name: 'x' }], ['DELETE', `/reasons/${added.id}`]]) assert.equal((await caller(m, p, b)).status, 403, p);
+    const why = (who, event_id, reason_id) => who('POST', '/programs/1/note', { event_id, reason_id });
+    const no = await caller('POST', '/programs/1/log', { person_ids: [82], kind: 'not_coming' }), [id] = no.data.event_ids;
+    assert.equal(no.data.events.at(-1).reason_id, null);
+    const set = await why(caller, id, added.id);
+    assert.equal(set.data.events.find((e) => e.id === id).reason_id, added.id); assert.equal(set.data.entries[0].status, 'not_coming');
+    assert.equal((await why(caller, id, 999999)).status, 400);
+    const tried = await admin('POST', '/programs/1/log', { person_ids: [82], kind: 'message' });
+    assert.equal((await why(admin, tried.data.event_ids[0], added.id)).status, 403, 'only a "not coming" entry has a reason');
+    assert.equal((await why(caller, tried.data.event_ids[0], added.id)).status, 403);
+    assert.equal((await list()).find((r) => r.id === added.id).used, 1);
+    assert.ok((await caller('GET', '/my-calls')).data.reasons.some((r) => r.id === added.id));
+    assert.ok((await admin('GET', '/programs/1')).data.reasons.some((r) => r.id === added.id));
+    assert.equal((await why(admin, id, null)).data.events.find((e) => e.id === id).reason_id, null);
+    await why(admin, id, added.id);
+    assert.equal((await admin('DELETE', `/reasons/${added.id}`)).status, 200);
+    const after = (await admin('GET', '/programs/1')).data;
+    assert.equal(after.events.find((e) => e.id === id).reason_id, null); assert.equal(after.entries.find((e) => e.person_id === 82).status, 'not_coming');
+    assert.equal((await admin('POST', '/programs/1/undo', { event_ids: [id, ...tried.data.event_ids] })).data.entries[0].status, 'waiting');
+    assert.equal((await anon('GET', '/reasons')).status, 401);
+  });
   await check('caller is refused on every admin route', async () => {
     for (const [m, p, b] of [['GET', '/people'], ['POST', '/people', {}], ['PUT', '/people/22', {}], ['DELETE', '/people/57'], ['PUT', '/people/22/access', { can_login: true, is_admin: true }], ['GET', '/people/57/history'], ['GET', '/programs'], ['POST', '/programs', {}], ['GET', '/programs/1'], ['PUT', '/programs/1', {}], ['DELETE', '/programs/1'], ['PUT', '/programs/1/entries', { person_ids: [57], caller_id: 22 }], ['GET', '/responsibilities'], ['POST', '/responsibilities', {}], ['PUT', '/responsibilities/1', {}], ['DELETE', '/responsibilities/1'], ['GET', '/programs/1/team'], ['PUT', '/programs/1/team', {}], ['PUT', '/programs/1/needed', {}], ['GET', '/programs/1/agenda'], ['POST', '/programs/1/agenda', {}], ['PUT', '/agenda/1', {}], ['DELETE', '/agenda/1'], ['PUT', '/programs/1/agenda/order', {}], ['GET', '/departments'], ['POST', '/departments', {}], ['PUT', '/departments/1', {}], ['DELETE', '/departments/1']]) assert.equal((await caller(m, p, b)).status, 403, m + p);
   });
@@ -478,8 +507,8 @@ try {
     // Every kind of request, what it is about, and whether it only reads.
     const calls = {
       people: [['GET', '/people/57/history'], ['PUT', '/people/57', {}], ['POST', '/people', {}]],
-      all: [['POST', '/programs', {}], ['POST', '/responsibilities', {}], ['PUT', '/responsibilities/1', {}], ['DELETE', '/responsibilities/9999'], ['DELETE', '/programs/9999']],
-      seen: [['GET', '/programs'], ['GET', '/terms'], ['GET', '/responsibilities']],
+      all: [['POST', '/programs', {}], ['POST', '/responsibilities', {}], ['PUT', '/responsibilities/1', {}], ['DELETE', '/responsibilities/9999'], ['POST', '/reasons', {}], ['PUT', '/reasons/1', {}], ['DELETE', '/reasons/9999'], ['DELETE', '/programs/9999']],
+      seen: [['GET', '/programs'], ['GET', '/terms'], ['GET', '/responsibilities'], ['GET', '/reasons']],
       program: (id) => [['GET', `/programs/${id}`], ['GET', `/programs/${id}/team`], ['GET', `/programs/${id}/agenda`], ['GET', `/programs/${id}/report`],
         ['PUT', `/programs/${id}`, {}], ['PUT', `/programs/${id}/stage`, {}], ['DELETE', `/programs/${id}/moves/9999`], ['PUT', `/programs/${id}/entries`, {}], ['PUT', `/programs/${id}/report`, {}], ['POST', `/programs/${id}/photos`, {}],
         ['PUT', `/programs/${id}/team`, {}], ['PUT', `/programs/${id}/needed`, {}], ['PUT', `/programs/${id}/messages`, {}], ['POST', `/programs/${id}/agenda`, {}], ['PUT', `/programs/${id}/agenda/order`, {}],

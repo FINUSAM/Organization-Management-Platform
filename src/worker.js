@@ -207,7 +207,8 @@ route('POST', '/password', 'user', async ({ req, db, user, body }) => {
 // ----- a caller's own list -----
 
 route('GET', '/my-calls', 'user', async ({ db, user }) => {
-  const [rows, events, programs] = await db.batch([
+  const [reasons, rows, events, programs] = await db.batch([
+    reasonsOf(db, user),
     db.prepare(
       `SELECT e.program_id, g.name AS program, g.date, p.id, p.name, p.phone, p.unit, p.type, e.status, e.follow_up_at, g.area_id AS program_area, g.unit AS program_unit, g.department_id AS program_department
        FROM entries e JOIN programs g ON g.id = e.program_id JOIN people p ON p.id = e.person_id
@@ -223,7 +224,7 @@ route('GET', '/my-calls', 'user', async ({ db, user }) => {
   ]);
   // edits: whether they may do more with this person than call them, such as mark attendance.
   const edits = (r, g) => allows(levelOf(user, g), 'record') && (reach(user, g, 'record').unit === null || r.unit === user.unit);
-  return json({ rows: rows.results.map(({ program_area, program_unit, program_department, ...r }) => ({ ...r, edits: edits(r, { id: r.program_id, area_id: program_area, unit: program_unit, department_id: program_department }) })), events: events.results, programs: programs.results });
+  return json({ rows: rows.results.map(({ program_area, program_unit, program_department, ...r }) => ({ ...r, edits: edits(r, { id: r.program_id, area_id: program_area, unit: program_unit, department_id: program_department }) })), events: events.results, programs: programs.results, reasons: reasons.results });
 });
 
 // ----- people -----
@@ -441,6 +442,8 @@ const areaName = (body) => text(body.name, 60) || fail(400, 'Enter a name.');
 const listAreas = async (db) => (await db.prepare(`SELECT a.id, a.name, a.is_test, (SELECT COUNT(*) FROM units u WHERE u.area_id = a.id) AS units, (SELECT COUNT(*) FROM people p WHERE p.area_id = a.id) AS people,
   (SELECT COUNT(*) FROM programs g WHERE g.area_id = a.id) AS programs FROM areas a ORDER BY a.is_test, a.name`).all()).results;
 const DUTIES = ['Convenor', 'Food', 'Delegation', 'Media'];
+// Why someone is not coming: what each area's list starts with.
+const REASONS = ['Genuine reason', 'Not in town', 'Priority Issue'];
 
 route('GET', '/areas', 'top', async ({ db }) => json(await listAreas(db)));
 
@@ -455,7 +458,8 @@ route('PUT', '/area', 'top', async ({ req, db, body }) => {
 route('POST', '/areas', 'top', async ({ db, body }) => {
   const name = areaName(body), test = body.is_test ? 1 : 0;
   const { id } = await db.prepare('INSERT INTO areas (name, is_test) VALUES (?, ?) RETURNING id').bind(name, test).first().catch((e) => nameTaken(e, name));
-  const rows = [['INSERT INTO responsibilities (area_id, name, sort_order) SELECT ?, value, key + 1 FROM json_each(?)', [id, JSON.stringify(DUTIES)]]];
+  const rows = [['INSERT INTO responsibilities (area_id, name, sort_order) SELECT ?, value, key + 1 FROM json_each(?)', [id, JSON.stringify(DUTIES)]],
+    ['INSERT INTO reasons (area_id, name, sort_order) SELECT ?, value, key + 1 FROM json_each(?)', [id, JSON.stringify(REASONS)]]];
   if (test) {
     const { last } = await db.prepare(`SELECT ${NEXT_ID(true)} - 1 AS last`).first();
     rows.push(...exampleArea(id, last, Date.now()));
@@ -477,7 +481,7 @@ route('DELETE', '/areas/:id', 'top', async ({ db, ids }) => {
   if (!area.is_test && (area.people || area.programs)) fail(400, 'This area still has people or programs, so it cannot be deleted.');
   if (await db.prepare('SELECT 1 AS x FROM people WHERE area_id = ? AND is_admin = 1').bind(id).first()) fail(400, 'A top admin belongs to this area, so it cannot be deleted.');
   await db.batch([
-    ...['posters', 'poster_images', 'programs', 'departments', 'people_groups', 'people', 'responsibilities', 'units'].map((t) => db.prepare(`DELETE FROM ${t} WHERE area_id = ?`).bind(id)),
+    ...['posters', 'poster_images', 'programs', 'departments', 'people_groups', 'people', 'responsibilities', 'reasons', 'units'].map((t) => db.prepare(`DELETE FROM ${t} WHERE area_id = ?`).bind(id)),
     db.prepare('DELETE FROM terms WHERE area_id = ?').bind(id),
     db.prepare('DELETE FROM areas WHERE id = ?').bind(id),
   ]);
@@ -662,7 +666,7 @@ route('GET', '/programs/:id', 'program.see', async ({ db, user, ids, program }) 
   // Until it has a message of its own, the latest one written for a program like it is offered as a start.
   const suggest = allows(g.level, 'write') && !g.message && !g.reminder ? await db.prepare(`SELECT name, message, reminder FROM programs
     WHERE id <> ?1 AND area_id IS ?2 AND (unit IS NULL OR unit IS ?3) AND (message IS NOT NULL OR reminder IS NOT NULL) ORDER BY id DESC LIMIT 1`).bind(g.id, g.place === 'all' ? null : user.area.id, g.unit).first() : null;
-  return json({ ...g, ...shot, callers, ...(suggest && { suggest }), names: await namesOf(db, user, shot.entries.flatMap((e) => [e.status !== 'new' && e.person_id, e.caller_id]), program) });
+  return json({ ...g, ...shot, callers, reasons: (await reasonsOf(db, user).all()).results, ...(suggest && { suggest }), names: await namesOf(db, user, shot.entries.flatMap((e) => [e.status !== 'new' && e.person_id, e.caller_id]), program) });
 });
 
 // What WhatsApp opens with for this program. The words in curly brackets are filled in on the device, for each person.
@@ -1107,6 +1111,34 @@ route('DELETE', '/responsibilities/:id', 'area.programs', async ({ db, user, ids
   return json({ ok: true });
 });
 
+// ----- reasons for not coming -----
+
+// used: how many "not coming" entries carry it.
+const reasonsOf = (db, user) => db.prepare(`SELECT r.id, r.name, (SELECT COUNT(*) FROM events v WHERE v.reason_id = r.id) AS used
+  FROM reasons r WHERE r.area_id = ? ORDER BY r.sort_order, r.id`).bind(user.area.id);
+
+route('GET', '/reasons', 'programs', async ({ db, user }) => json((await reasonsOf(db, user).all()).results));
+
+route('POST', '/reasons', 'area.programs', async ({ db, user, body }) => {
+  const name = readResponsibility(body);
+  const row = await db.prepare(
+    'INSERT INTO reasons (area_id, name, sort_order) VALUES (?1, ?2, (SELECT COALESCE(MAX(sort_order), 0) + 1 FROM reasons WHERE area_id = ?1)) RETURNING id, name, 0 AS used'
+  ).bind(user.area.id, name).first().catch((e) => nameTaken(e, name));
+  return json(row, 201);
+});
+
+route('PUT', '/reasons/:id', 'area.programs', async ({ db, user, body, ids }) => {
+  const name = readResponsibility(body);
+  const row = await db.prepare('UPDATE reasons SET name = ? WHERE id = ? AND area_id = ? RETURNING id, name').bind(name, ids[0], user.area.id).first().catch((e) => nameTaken(e, name));
+  return json(row || fail(404, 'That reason no longer exists.'));
+});
+
+// The entries that carried it stay as "not coming", without a reason.
+route('DELETE', '/reasons/:id', 'area.programs', async ({ db, user, ids }) => {
+  await db.prepare('DELETE FROM reasons WHERE id = ? AND area_id = ?').bind(ids[0], user.area.id).run();
+  return json({ ok: true });
+});
+
 // A program for all areas has a team in each of them, from that area's own list.
 const ofArea = 'program_id = ? AND responsibility_id IN (SELECT id FROM responsibilities WHERE area_id = ?)';
 const roles = async (db, user, programId) =>
@@ -1272,7 +1304,7 @@ route('PUT', '/programs/:id/agenda/order', 'program.write', async ({ db, body, i
 // connection arrives late, and must not count as newer than what others recorded after it.
 
 const BY_TIME = `COALESCE(v.at, ''), v.id`;
-const EVENT_COLUMNS = 'v.id, v.program_id, v.person_id, v.kind, v.follow_up_at, v.note, v.at, v.by_id, b.name AS by_name';
+const EVENT_COLUMNS = 'v.id, v.program_id, v.person_id, v.kind, v.follow_up_at, v.note, v.reason_id, v.at, v.by_id, b.name AS by_name';
 
 // people is a JSON list of person ids; leave it out for the whole program.
 function recompute(db, programId, people) {
@@ -1382,10 +1414,13 @@ route('POST', '/programs/:id/undo', 'user', async ({ db, user, body, ids }) => {
 });
 
 // Sets or clears the note on a log entry. Someone who only calls can do so on entries they recorded themselves.
+// With reason_id it sets or clears why they are not coming instead, from the area's list.
 route('POST', '/programs/:id/note', 'user', async ({ db, user, body, ids }) => {
   const { program, mayTouch } = await followUp(db, user, ids[0]);
-  const changed = await db.prepare(`UPDATE events SET note = ?3 WHERE program_id = ?1 AND id = ?2 AND ${mayTouch.replaceAll('?9', '?4')} RETURNING person_id`)
-    .bind(ids[0], Number(body.event_id) || 0, text(body.note, 500), user.id).first();
+  const why = 'reason_id' in body, reason = why && body.reason_id !== null ? Number(body.reason_id) || 0 : null;
+  if (reason !== null && !(await db.prepare('SELECT 1 AS x FROM reasons WHERE id = ? AND area_id = ?').bind(reason, user.area.id).first())) fail(400, 'That reason is no longer in the list.');
+  const changed = await db.prepare(`UPDATE events SET ${why ? 'reason_id' : 'note'} = ?3 WHERE program_id = ?1 AND id = ?2${why ? " AND kind = 'not_coming'" : ''} AND ${mayTouch.replaceAll('?9', '?4')} RETURNING person_id`)
+    .bind(ids[0], Number(body.event_id) || 0, why ? reason : text(body.note, 500), user.id).first();
   if (!changed) fail(403, 'That can no longer be changed.');
   return json(await snapshot(db, user, program, JSON.stringify([changed.person_id])));
 });

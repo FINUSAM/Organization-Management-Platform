@@ -18,6 +18,7 @@ It is built for phones first, with a larger layout on desktop, and runs on Cloud
 - **Follow-up** — record what happened with one tap: messaged, called but no answer, will tell later, coming, reconfirmed, not coming, attended. The app works out each person's status from this history.
 - **Call-backs** — when someone says "I'll tell you later", set a time. They show up under "Due now" when it arrives.
 - **My calls** — everyone who logs in has a list of the people assigned to them, with Call and WhatsApp buttons.
+- **Reasons for not coming** — when someone says no, choose why from a short list with one tap. Each area keeps its own list, and the reason shows beside the person and in the exports.
 - **Responsibilities** — put people in charge of things in a program, such as convenor, food, delegation or media. Add more to the list at any time, and set aside the ones a program does not need.
 - **Tasks** — list what has to be done for a program, such as launching its poster. Each task has someone responsible and a day to follow it up: a date, or some days before the program, which moves along with it. See what is late, due today or coming up across all programs, ask whoever is responsible on WhatsApp, and record "done" or "not yet" in one tap.
 - **WhatsApp message** — write a program's message once, with words such as `{name}`, `{date}` and `{time}` that fill themselves in. Tapping WhatsApp for someone opens their chat with it typed. Those who said they are coming can get a separate reminder.
@@ -62,7 +63,7 @@ The app has three levels: the top level holds the **areas**, an area holds its *
 | Caller only | The people assigned to them | No | No |
 
 - **A unit and its area:** a unit sees the area's programs in its schedule and calendar, and follows up its own people for them. It never sees another unit's people or programs.
-- **Areas are kept apart:** people, programs, reports, posters, terms and the list of responsibilities belong to one area.
+- **Areas are kept apart:** people, programs, reports, posters, terms and the lists of responsibilities and of reasons for not coming belong to one area.
 - **Switching area:** a top admin sees one area at a time, and switches with the bar at the top of each page.
 - **Test area:** add one under Account > Areas. Deleting it removes everything in it and nothing else.
 

@@ -351,6 +351,10 @@ const options = (values, selected, blank) =>
   values.map((v) => { const [val, label] = Array.isArray(v) ? v : [v, v]; return `<option value="${esc(val)}"${val === selected ? ' selected' : ''}>${esc(label)}</option>`; }).join('');
 
 const units = () => unitNames || [...new Set(people.map((p) => p.unit))].sort();
+// Why someone is not coming: the area's list to choose from, and what their latest "not coming" entry says.
+let reasons = [];
+const reasonName = (id) => reasons.find((r) => r.id === id)?.name || '';
+const whyNot = (events) => reasonName(events.findLast((v) => v.kind === 'not_coming')?.reason_id);
 const tierMeaning = (c) => tiers.find((t) => t.code === c)?.meaning || 'No tier yet';
 // Tier T is someone usually away who is here until a date; after it the app moves them back to G.
 const HERE_FOR_NOW = 'T';
@@ -488,7 +492,7 @@ function setup() {
 function account() {
   dialog(`${dialogHead(me.name, [accessText(me), me.area.name].filter(Boolean).join(' · '))}
     <section><h3>Appearance</h3><div class="switch" role="group" aria-label="Appearance">${[['system', 'System'], ['light', 'Light'], ['dark', 'Dark']].map(([k, label]) => `<button type="button" data-theme="${k}" aria-pressed="${window.theme() === k}">${label}</button>`).join('')}</div></section>
-    ${can.area() ? `<section><h3>Settings${me.areas?.length > 1 ? ` for ${esc(me.area.name)}` : ''}</h3><div class="menu"><button data-duties><span class="grow">Responsibilities</span>${icon('next')}</button><button data-groups><span class="grow">Groups</span>${icon('next')}</button>${can.units() ? `<button data-departments><span class="grow">Departments</span>${icon('next')}</button><button data-units><span class="grow">Units</span>${icon('next')}</button>` : ''}${me.areas ? `<button data-areas><span class="grow">Areas</span><span class="muted">${me.areas.length}</span>${icon('next')}</button>` : ''}</div></section>` : ''}<h3>Password</h3>
+    ${can.area() ? `<section><h3>Settings${me.areas?.length > 1 ? ` for ${esc(me.area.name)}` : ''}</h3><div class="menu"><button data-duties><span class="grow">Responsibilities</span>${icon('next')}</button><button data-reasons><span class="grow">Reasons for not coming</span>${icon('next')}</button><button data-groups><span class="grow">Groups</span>${icon('next')}</button>${can.units() ? `<button data-departments><span class="grow">Departments</span>${icon('next')}</button><button data-units><span class="grow">Units</span>${icon('next')}</button>` : ''}${me.areas ? `<button data-areas><span class="grow">Areas</span><span class="muted">${me.areas.length}</span>${icon('next')}</button>` : ''}</div></section>` : ''}<h3>Password</h3>
     <form class="grid2"><label class="field wide">Current password<input name="current" type="password" autocomplete="current-password" required></label>
     <label class="field wide">New password (at least 8 characters)<input name="password" type="password" minlength="8" autocomplete="new-password" required></label>
     <p class="error wide" role="alert"></p><div class="actions wide"><button class="btn" type="button" data-out>Log out</button><button class="btn primary">Change password</button></div></form>`,
@@ -505,6 +509,7 @@ function account() {
     if (can.units()) $('[data-departments]', d).onclick = async () => { close(); await departmentsDialog(); go(); };
     if (me.areas) $('[data-areas]', d).onclick = () => { close(); areasDialog(); };
     if (can.area()) $('[data-duties]', d).onclick = async () => { close(); await responsibilitiesDialog(); if (location.hash.startsWith('#/team/')) go(); };
+    if (can.area()) $('[data-reasons]', d).onclick = async () => { close(); await reasonsDialog(); if (/^#\/(program\/|calls)/.test(location.hash)) go(); };
     $('[data-out]', d).onclick = async () => {
       await sync();
       const n = offline.pending().length;
@@ -1375,6 +1380,7 @@ const tally = (list) => ({ ...Object.fromEntries(STATUS_ORDER.map((s) => [s, lis
 // The line under a status: when to call back, or how long they have been quiet.
 function detail(e, events) {
   if (e.status === 'later') return isDue(e) ? 'Due now' : when(e.follow_up_at);
+  if (e.status === 'not_coming') return whyNot(events);
   if (!events.length || !['waiting', 'missed'].includes(e.status)) return '';
   const n = tries(events), last = events.at(-1).at;
   return [n > 1 && `${n} tries`, last ? ago(last) : 'From the Excel'].filter(Boolean).join(' · ');
@@ -1467,13 +1473,14 @@ function callBackChoices() {
 
 // The buttons that record what happened, one tap each. "Will tell later" first asks when to call back.
 // again adds the second confirmation, for people who have already said they are coming.
-function pad(status, attendance, withNote, again = SAID_YES.includes(status)) {
+// after: what goes right under their answer, such as the reasons for a no.
+function pad(status, attendance, withNote, again = SAID_YES.includes(status), after = '') {
   const key = (k, pressed) => `<button class="k-${KIND[k][2]}" data-k="${k}"${pressed ? ' aria-pressed="true"' : ''}>${icon(KIND[k][1])}<span>${KIND[k][0]}</span></button>`;
   const local = (d) => new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
   const choices = callBackChoices();
   return `<div class="pad">
     <div><h3>I tried</h3><div class="keys">${key('message')}${key('call_missed')}</div></div>
-    <div><h3>They answered</h3><div class="keys">${['coming', 'later', 'not_coming'].map((k) => key(k, k === status)).join('')}</div></div>
+    <div><h3>They answered</h3><div class="keys">${['coming', 'later', 'not_coming'].map((k) => key(k, k === status)).join('')}</div></div>${after}
     ${again ? `<div><h3>Asked again, still coming</h3><div class="keys">${key('reconfirmed', status === 'reconfirmed')}</div></div>` : ''}
     <div class="when" hidden><h3>Call back when?</h3><div class="keys">${choices.map(([label, d]) => `<button data-at="${d.toISOString()}"><span>${label}</span><small>${clock(d)}</small></button>`).join('')}</div>
       <div class="other"><input type="datetime-local" aria-label="Another date and time" value="${local(choices.at(-2)[1])}"><button class="btn" data-other>Set</button></div></div>
@@ -1493,7 +1500,7 @@ function wirePad(root, record) {
   };
   el.onclick = (e) => {
     const b = e.target.closest('button');
-    if (!b) return;
+    if (!b || b.dataset.reason) return;
     if (b.dataset.k === 'later') {
       const choices = $('.when', el);
       choices.hidden = !choices.hidden;
@@ -1507,7 +1514,7 @@ function wirePad(root, record) {
 }
 
 // A call is listed as just "Called": whether it was answered shows in what comes after it.
-const logLine = (v, removable) => `<li class="k-${KIND[v.kind][2]}">${icon(KIND[v.kind][1])}<div><b>${v.kind === 'call_missed' ? 'Called' : KIND[v.kind][0]}</b>${v.follow_up_at ? ` · call back ${esc(when(v.follow_up_at))}` : ''}
+const logLine = (v, removable) => `<li class="k-${KIND[v.kind][2]}">${icon(KIND[v.kind][1])}<div><b>${v.kind === 'call_missed' ? 'Called' : KIND[v.kind][0]}</b>${reasonName(v.reason_id) ? ` · ${esc(reasonName(v.reason_id))}` : ''}${v.follow_up_at ? ` · call back ${esc(when(v.follow_up_at))}` : ''}
   ${v.note ? `<p>${esc(v.note)}</p>` : ''}<small>${esc([v.at ? when(v.at) : 'From the Excel', v.by_name].filter(Boolean).join(' · '))}</small>
   ${removable ? `<span class="acts"><button class="link small" data-note="${v.id}">${v.note ? 'Edit note' : 'Add note'}</button><button class="link small" data-undo="${v.id}" aria-label="Remove: ${esc(KIND[v.kind][0])}">Remove</button></span>` : ''}</div></li>`;
 
@@ -1547,11 +1554,14 @@ function followSheet(ctx, queue, first, reached, instant) {
       remember('open', { hash: location.hash, program: ctx.program, person: pid });
       const e = ctx.entry(pid), events = ctx.events(pid), i = queue.indexOf(pid), next = ctx.person(queue[i + 1]);
       const mine = ctx.mine(pid), edits = ctx.edits(pid), closed = !edits && (e.status === 'attended' || !mine), typed = ctx.message?.(pid) || '';
+      // Once they have said no, the reason can be added in one tap. It goes on that entry, so whoever may change the entry may set it.
+      const no = e.status === 'not_coming' && events.findLast((v) => v.kind === 'not_coming');
+      const why = no && !closed && (edits || no.by_id === me.id) && reasons.length ? `<div><h3>Why not? (optional)</h3><div class="choices">${reasons.map((r) => `<button class="chip" data-reason="${r.id}" aria-pressed="${no.reason_id === r.id}">${esc(r.name)}</button>`).join('')}</div></div>` : '';
       sheet.innerHTML = `<header><div><h2>${esc(p.name)}</h2><p class="muted">${esc([p.unit, p.type, tierText(p)].filter(Boolean).join(' · '))}</p></div>
           <button class="btn square" type="button" data-close aria-label="Close">${icon('close')}</button></header>
         ${mine || can.phones() ? `<div class="pair">${contactButtons(p, typed)}</div>${typed && p.phone ? `<p class="muted small typed">WhatsApp opens with: ${esc(typed.length > 120 ? `${typed.slice(0, 120).trimEnd()}…` : typed)}</p>` : ''}` : ''}
         <div class="now">${state(e, events)}${trail(events)}</div>
-        ${closed ? (mine ? '<p class="muted">Attendance is marked, so this can no longer be changed here.</p>' : '') : pad(e.status, edits)}
+        ${closed ? (mine ? '<p class="muted">Attendance is marked, so this can no longer be changed here.</p>' : '') : pad(e.status, edits, false, undefined, why)}
         <section><h3>So far</h3>${events.length ? `<ul class="log">${[...events].reverse().map((v) => logLine(v, !closed && (edits || v.by_id === me.id))).join('')}</ul>` : `<p class="muted">Nothing yet.${closed ? '' : ' Tap what happened and it is added here.'}</p>`}</section>
         ${ctx.details || ctx.callerName || ctx.editMessage ? `<div class="menu">${ctx.chooseCaller ? `<button data-do="chooseCaller"><span class="grow">Caller</span><span class="muted">${esc(ctx.callerName(pid) || 'Not assigned')}</span>${icon('next')}</button>` : ctx.callerName ? `<p><span class="grow">Caller</span><span class="muted">${esc(ctx.callerName(pid) || 'Not assigned')}</span></p>` : ''}
           ${ctx.editMessage ? `<button data-do="editMessage"><span class="grow">WhatsApp message</span><span class="muted">${ctx.editMessage.set() ? 'Set' : 'Not set'}</span>${icon('next')}</button>` : ''}
@@ -1563,7 +1573,7 @@ function followSheet(ctx, queue, first, reached, instant) {
     sheet.addEventListener('click', async (e) => {
       const link = e.target.closest('.pair a');
       if (link) return tried(link.protocol === 'tel:' ? 'call_missed' : 'message');
-      const b = e.target.closest('[data-go], [data-undo], [data-note], [data-do]');
+      const b = e.target.closest('[data-go], [data-undo], [data-note], [data-do], [data-reason]');
       if (!b) return;
       try {
         if (b.dataset.go) {
@@ -1571,6 +1581,11 @@ function followSheet(ctx, queue, first, reached, instant) {
           if (pid === undefined) return close();
           render(); d.scrollTo(0, 0);
         } else if (b.dataset.undo) { b.disabled = true; await send('undo', { event_ids: [Number(b.dataset.undo)] }); }
+        else if (b.dataset.reason) {
+          // Tapping the chosen one again takes it off.
+          const v = ctx.events(pid).findLast((x) => x.kind === 'not_coming'), id = Number(b.dataset.reason);
+          b.disabled = true; await send('note', { event_id: v.id, reason_id: v.reason_id === id ? null : id });
+        }
         else if (b.dataset.note) {
           const saved = await noteDialog(ctx.program, ctx.events(pid).find((v) => v.id === Number(b.dataset.note)));
           if (saved) { ctx.apply(saved); render(); }
@@ -1596,6 +1611,7 @@ const programHead = (program, page, action = '') => `<div><a class="back" href="
 async function programScreen(id, current) {
   const [program] = await Promise.all([api('GET', `/programs/${id}`), loadPeople()]);
   if (!current()) return;
+  reasons = program.reasons || [];
   const entries = new Map(), events = new Map(), names = program.names || [];
   const nameOf = (pid) => [...people, ...names].find((p) => p.id === pid)?.name;
   const mine = edits(program), follows = records(program);
@@ -1765,10 +1781,10 @@ async function programScreen(id, current) {
     if (todo === 'edit') { const r = await programForm(program); if (r) r.deleted ? visitHash('#/programs') : go(); }
   };
   const stamp = (iso) => (iso ? `${new Date(iso).toLocaleDateString('en-IN', { dateStyle: 'medium' })}, ${clock(new Date(iso))}` : '');
-  const exportExcel = () => download(program.name, ['SL', 'Name', 'Phone Number', 'Unit', 'Type', 'Tier', 'Tier Meaning', 'Assigned To', 'Status', 'Call Back', 'Tries', 'Last Update', 'Last Note'],
+  const exportExcel = () => download(program.name, ['SL', 'Name', 'Phone Number', 'Unit', 'Type', 'Tier', 'Tier Meaning', 'Assigned To', 'Status', 'Reason', 'Call Back', 'Tries', 'Last Update', 'Last Note'],
     visible().map((p) => {
       const e = ctx.entry(p.id), log = ctx.events(p.id);
-      return [p.id, p.name, p.phone, p.unit, p.type, p.tier, p.tier && tierMeaning(p.tier), nameOf(e.caller_id), STATUS[e.status], stamp(e.follow_up_at), tries(log), stamp(log.at(-1)?.at), log.findLast((v) => v.note)?.note];
+      return [p.id, p.name, p.phone, p.unit, p.type, p.tier, p.tier && tierMeaning(p.tier), nameOf(e.caller_id), STATUS[e.status], e.status === 'not_coming' ? whyNot(log) : '', stamp(e.follow_up_at), tries(log), stamp(log.at(-1)?.at), log.findLast((v) => v.note)?.note];
     }));
   draw();
   reopen(ctx, () => visible().map((p) => p.id), (pid) => !!ctx.person(pid), () => { if (current()) draw(); });
@@ -1778,8 +1794,9 @@ async function programScreen(id, current) {
 
 // A list as plain text for pasting into a chat: the title, then each status with its names under it.
 const TEXT_ORDER = ['attended', 'reconfirmed', 'coming', 'not_coming', 'later', 'waiting', 'missed', 'new'];
-function statusText(title, rows) {
-  const line = (r) => r.name + (r.status === 'later' && r.follow_up_at ? ` (${when(r.follow_up_at)})` : '');
+// why(row) gives the reason someone is not coming, if one was chosen.
+function statusText(title, rows, why = () => '') {
+  const line = (r) => r.name + (r.status === 'later' && r.follow_up_at ? ` (${when(r.follow_up_at)})` : r.status === 'not_coming' && why(r) ? ` (${why(r)})` : '');
   return [title, ...TEXT_ORDER.map((s) => [s, rows.filter((r) => r.status === s)]).filter(([, list]) => list.length)
     .map(([s, list]) => `${STATUS[s]}:\n${list.map(line).join('\n')}`)].join('\n\n');
 }
@@ -2297,6 +2314,28 @@ function responsibilitiesDialog() {
   });
 }
 
+// The reasons to choose from when someone says they are not coming.
+function reasonsDialog() {
+  return dialog(`${dialogHead('Reasons for not coming', `Chosen with one tap after "Not coming". The same list is used in every program of ${me.area.name}.`)}
+    <div class="duties"><p class="muted">Loading…</p></div>
+    <form class="addline"><input name="name" maxlength="60" placeholder="Add another reason" aria-label="New reason" required><button class="btn primary">Add</button><p class="error" role="alert"></p></form>`, async (d) => {
+    let list = [];
+    const draw = () => {
+      $('.duties', d).innerHTML = list.map((r) => `<div class="history"><span class="name">${esc(r.name)}</span><span class="side"><button class="link" data-rename="${r.id}">Rename</button><button class="link" data-delete="${r.id}">Delete</button></span></div>`).join('') || '<p class="muted">None yet. Add the first one below.</p>';
+    };
+    onSubmit($('form', d), async (f) => { list.push(await api('POST', '/reasons', f)); $('form input', d).value = ''; draw(); });
+    $('.duties', d).onclick = async (e) => {
+      const b = e.target.closest('button'); if (!b) return;
+      const r = list.find((x) => x.id === Number(b.dataset.rename || b.dataset.delete));
+      if (b.dataset.rename) { const saved = await nameForm('Rename', r.name, (f) => api('PUT', `/reasons/${r.id}`, f)); if (saved) r.name = saved.name; return draw(); }
+      const n = r.used, text = n ? `It was chosen ${n === 1 ? 'once' : n + ' times'}. Those people stay as "Not coming", without a reason.` : 'It has not been chosen for anyone yet.';
+      if (!(await confirmDialog(`Delete ${r.name}?`, text, 'Delete'))) return;
+      try { await api('DELETE', `/reasons/${r.id}`); list = list.filter((x) => x !== r); draw(); } catch (err) { toast(err.message); }
+    };
+    try { list = await api('GET', '/reasons'); draw(); } catch (err) { $('.duties', d).innerHTML = `<p class="error">${esc(err.message)}</p>`; }
+  });
+}
+
 // Who is in charge of what in one program: one line per responsibility, which opens to change it.
 // Any number of people can share one, and a program can set aside the ones it does not need.
 async function teamScreen(id, current) {
@@ -2374,8 +2413,9 @@ async function teamScreen(id, current) {
 }
 
 async function callsScreen(_, current) {
-  const [{ rows, events: all, programs: info = [] }, { tasks }] = await Promise.all([api('GET', '/my-calls'), api('GET', '/tasks')]);
+  const [{ rows, events: all, programs: info = [], reasons: why = [] }, { tasks }] = await Promise.all([api('GET', '/my-calls'), api('GET', '/tasks')]);
   if (!current()) return;
+  reasons = why;
   const own = tasks.filter((t) => t.mine && !t.done_at);
   const groups = Map.groupBy(rows, (r) => r.program_id);
   frame('calls', `<div class="head"><h1>My calls</h1></div>${own.length ? '<section class="mytasks"><h2>My tasks</h2><div id="mine"></div></section>' : ''}${[...groups].map(([pid, list]) => `<section data-program="${pid}"><div class="callhead"><div><h2>${esc(list[0].program)}</h2>
@@ -2440,7 +2480,7 @@ async function callsScreen(_, current) {
       const chip = e.target.closest('[data-s]'), card = e.target.closest('.call');
       if (chip) { tapChip(only, chip.dataset.s); return draw(); }
       if (e.target.closest('[data-sorting]')) return sortMenu(cols, sort, resort);
-      if (e.target.closest('[data-text]')) return textDialog(statusText(list[0].program, shown()));
+      if (e.target.closest('[data-text]')) return textDialog(statusText(list[0].program, shown(), (r) => whyNot(events.get(r.id) || [])));
       // Calling or messaging records the attempt and opens their sheet, ready for the answer if there is one.
       const link = e.target.closest('.reach a');
       if (!card || !(link || e.target.closest('[data-open]'))) return;
