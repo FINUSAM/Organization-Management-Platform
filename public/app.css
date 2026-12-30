@@ -577,7 +577,8 @@ section.ask > div { display: grid; gap: .6rem; } section.ask p { display: flex; 
 .areabar .icon { width: 1.15rem; height: 1.15rem; }
 .areabar.test { background: light-dark(#fff1d6, #3a2c10); color: light-dark(#6b4300, #f3cf8e); }
 p.areabar { gap: .35rem; }
-.places { width: auto; max-width: 100%; justify-self: start; min-height: 2.75rem; padding-block: .3rem; }
+.places { width: auto; max-width: 100%; justify-self: start; min-height: 2.75rem; padding-block: .3rem; } .btn.places { gap: .5rem; }
+.sheet h3.sub { margin: 1.1rem 0 .2rem; font-size: .875rem; color: var(--muted); }
 .nav strong { overflow-wrap: anywhere; }
 
 /* links to posts, shown as the post itself */

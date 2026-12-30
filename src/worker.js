@@ -581,7 +581,7 @@ route('DELETE', '/departments/:id', 'area', async ({ db, user, ids }) => {
 // The term a new program counts in. During a handover there is none; it then joins the next one when that starts.
 const RUNNING_TERM = (area) => `(SELECT id FROM terms WHERE area_id = ${area} AND ended_on IS NULL)`;
 
-const PROGRAM = `g.id, g.area_id, g.unit, g.name, g.name_ml, g.date, g.alt_date, g.plan_note, g.ended_at, g.planned, g.dropped_at, g.drop_reason, g.term_id, g.group_id, (SELECT name FROM people_groups WHERE id = g.group_id) AS group_name, g.department_id, (SELECT name FROM departments WHERE id = g.department_id) AS department, g.message, g.reminder,
+const PROGRAM = `g.id, g.area_id, g.unit, g.name, g.name_ml, g.date, g.alt_date, g.plan_note, g.ended_at, g.planned, g.dropped_at, g.drop_reason, g.term_id, g.series_id, g.group_id, (SELECT name FROM people_groups WHERE id = g.group_id) AS group_name, g.department_id, (SELECT name FROM departments WHERE id = g.department_id) AS department, g.message, g.reminder,
   (SELECT json_object('step', s.step, 'every', s.every, 'days', json(s.days)) FROM program_series s WHERE s.id = g.series_id AND s.stopped_at IS NULL) AS repeats,
   (SELECT start_time FROM agenda_items WHERE program_id = g.id AND start_time IS NOT NULL ORDER BY position, id LIMIT 1) AS starts_at,
   (SELECT json_group_array(json_object('id', m.id, 'from_date', m.from_date, 'from_alt', m.from_alt, 'to_date', m.to_date, 'to_alt', m.to_alt, 'reason', m.reason, 'at', m.at,

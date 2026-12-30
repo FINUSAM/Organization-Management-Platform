@@ -999,6 +999,7 @@ try {
     const mine = async (name = /^Weekly/) => (await admin('GET', '/programs')).data.filter((g) => name.test(g.name)).sort((a, b) => a.date.localeCompare(b.date));
     let list = await mine();
     assert.deepEqual(list.map((g) => [g.date, g.planned]), [[day(0), 0], [day(7), 1], [day(14), 1], [day(21), 1]]);
+    assert.ok(list[0].series_id && list.every((g) => g.series_id === list[0].series_id), 'they are known as one series');
     assert.deepEqual((await mine()).map((g) => g.id), list.map((g) => g.id), 'opening the list again adds nothing');
     for (const bad of [{ step: 'year', every: 1 }, { step: 'week', every: 0 }, { step: 'week', every: 1, days: [9] }, { every: 1 }])
       assert.equal((await admin('POST', '/programs', { name: 'Bad', date: day(0), repeat: bad })).status, 400, JSON.stringify(bad));

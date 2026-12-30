@@ -667,14 +667,23 @@ function placePicker(programs, changed, own = false) {
   const label = (k) => (k === 'mine' ? me.unit + (leading().length ? ' and my department' : '') : k === 'area' ? 'Whole area' : k === 'all' ? 'All areas' : k.startsWith('group') ? placeName(programs.find((g) => placeKey(g) === k)) : k.slice(5));
   if (mine) keys.push('mine');
   const under = [...new Map(programs.filter((g) => g.department_id).map((g) => [`dept ${g.department_id}`, g.department]))].sort((a, b) => a[1].localeCompare(b[1]));
-  const kept = recall(slot);
-  let now = kept ? kept.key : mine ? 'mine' : '';
-  if (now && !keys.includes(now) && !under.some(([k]) => k === now)) now = mine ? 'mine' : '';
-  const places = options(keys.sort((a, b) => order(a) - order(b) || label(a).localeCompare(label(b))).map((k) => [k, label(k)]), now);
+  const choices = [...keys.sort((a, b) => order(a) - order(b) || label(a).localeCompare(label(b))).map((k) => [k, label(k)]), ...under.map(([k, name]) => [k, `Department: ${name}`])];
+  // What was chosen last time, as long as it is still there. Any number can be ticked; with none, every program shows.
+  const kept = recall(slot), was = (kept ? kept.keys || (kept.key ? [kept.key] : []) : mine ? ['mine'] : []).filter((k) => choices.some(([v]) => v === k));
+  const chosen = new Set(kept && !was.length && (kept.keys?.length || kept.key) && mine ? ['mine'] : was);
+  const text = () => (!chosen.size ? 'All programs' : chosen.size === 1 ? choices.find(([v]) => chosen.has(v))[1] : `${chosen.size} chosen`);
+  const relabel = () => { const b = $('#places'); if (b) { b.innerHTML = `<span>${esc(text())}</span>${icon('down')}`; b.classList.toggle('on', chosen.size > 0); } };
+  const fits = (g, k) => (k === 'mine' ? isOwn(g) : k.startsWith('dept ') ? g.department_id === Number(k.slice(5)) : placeKey(g) === k);
   return {
-    html: keys.length + under.length < 2 ? '' : `<select class="places" id="places" aria-label="Show programs of"><option value="">All programs</option>${under.length ? `<optgroup label="For">${places}</optgroup><optgroup label="Department">${options(under, now)}</optgroup>` : places}</select>`,
-    wire() { if ($('#places')) $('#places').onchange = (e) => { now = e.target.value; remember(slot, now || mine ? { key: now } : null); changed(); }; },
-    has: (g) => !now || (now === 'mine' ? isOwn(g) : now.startsWith('dept ') ? g.department_id === Number(now.slice(5)) : placeKey(g) === now),
+    html: choices.length < 2 ? '' : `<button class="btn pickf places${chosen.size ? ' on' : ''}" id="places" type="button" aria-haspopup="dialog" aria-label="Show programs of"><span>${esc(text())}</span>${icon('down')}</button>`,
+    wire() {
+      if ($('#places')) $('#places').onclick = async () => {
+        let dirty = false;
+        await pickMany(['Show programs of', 'programs', () => choices], chosen, () => { dirty = true; remember(slot, chosen.size || mine ? { keys: [...chosen] } : null); relabel(); }, 'every program shows');
+        if (dirty) changed();
+      };
+    },
+    has: (g) => !chosen.size || [...chosen].some((k) => fits(g, k)),
   };
 }
 
@@ -727,8 +736,8 @@ function invert(chosen, values) {
 }
 
 // A list to tick any number of choices in. Each tap applies straight away.
-function pickMany([name, , choices], chosen, changed) {
-  return dialog(`${dialogHead(name, 'Tick any number. With nothing ticked, everyone shows.')}<div class="picktools"><button class="link" data-invert>${icon('swap')}Invert</button><button class="link" data-none>Clear</button></div>
+function pickMany([name, , choices], chosen, changed, none = 'everyone shows') {
+  return dialog(`${dialogHead(name, `Tick any number. With nothing ticked, ${none}.`)}<div class="picktools"><button class="link" data-invert>${icon('swap')}Invert</button><button class="link" data-none>Clear</button></div>
     <div class="menu" role="group" aria-label="${name}"></div><div class="step"><button class="btn primary" data-close>Done</button></div>`, (d) => {
     const draw = () => {
       $('.menu', d).innerHTML = choices().map(([v, label]) => `<button data-v="${esc(v)}" aria-pressed="${chosen.has(v)}"><span class="box">${chosen.has(v) ? icon('check') : ''}</span><span class="grow">${esc(label)}</span></button>`).join('');
@@ -929,30 +938,63 @@ const programLine = (g) => {
     <span class="tag">${tag}</span>${icon('next')}</a>`;
 };
 
+// The times a repeating program is held are programs of one series. In the lists they are one entry: the one that counts now,
+// which is the one running, else the next to come, else the last. The rest are in its .all.
+const standsFor = (all) => { const by = [...all].sort(byDate), today = isoDay(new Date()), ahead = by.filter((g) => stageOf(g) === 'planned');
+  return by.filter((g) => stageOf(g) === 'running').at(-1) || ahead.find((g) => g.date >= today) || ahead.at(-1) || by.at(-1); };
+function once(list) {
+  const series = new Map();
+  for (const g of list) if (g.series_id) series.set(g.series_id, [...(series.get(g.series_id) || []), g]);
+  return list.flatMap((g) => { const all = g.series_id && series.get(g.series_id); return !all || all.length < 2 ? [g] : standsFor(all) === g ? [{ ...g, all }] : []; });
+}
+const howMany = (all) => { const n = (s) => all.filter((g) => stageOf(g) === s).length, held = n('ended'), not = n('dropped'), ahead = n('planned') + n('running');
+  return [held && `${held} held`, not && `${not} not done`, ahead && `${ahead} to come`].filter(Boolean).join(' · '); };
+const seriesLine = (g) => `<button class="over" data-series="${g.id}"><i class="mark ${stageOf(g)}"></i><span class="grow"><span class="name">${esc(g.name)}</span>
+  <small>${[esc(placeLabel(g)), g.repeats ? repeatText(g.repeats) : 'No longer repeats', ['planned', 'running'].includes(stageOf(g)) && (stageOf(g) === 'running' ? `running ${dates(g)}` : `next ${dates(g)}`)].filter(Boolean).join(' · ')}</small><small>${howMany(g.all)}</small></span>${icon('next')}</button>`;
+// Every date of a repeating program, to open one. open says what opening does; it resolves to true if the repeating was changed.
+async function seriesSheet(g, open = (x) => visitHash(homeOf(x)), more = true) {
+  const by = [...g.all].sort(byDate), ahead = by.filter((x) => ['planned', 'running'].includes(stageOf(x))), past = by.filter((x) => !ahead.includes(x)).reverse();
+  const row = (x) => `<button data-id="${x.id}"><span class="grow">${dates(x)}</span><span class="muted">${outcome(x)}</span>${icon('next')}</button>`;
+  const picked = await dialog(`${dialogHead(g.name, [placeLabel(g), g.repeats ? repeatText(g.repeats) : 'No longer repeats'].filter(Boolean).join(' · '))}
+    <p class="muted">Each date is a program of its own, with its own calls, agenda and report. Tap one to open it.</p>
+    ${more && g.repeats && edits(g) ? `<div class="menu"><button data-repeat><span class="grow">Repeating</span><span class="muted">Skip or stop</span>${icon('next')}</button></div>` : ''}
+    ${ahead.length ? `<h3 class="sub">To come</h3><div class="menu">${ahead.map(row).join('')}</div>` : ''}${past.length ? `<h3 class="sub">Before</h3><div class="menu">${past.map(row).join('')}</div>` : ''}`,
+  (d, close) => { d.addEventListener('click', (e) => { const b = e.target.closest('[data-id], [data-repeat]'); if (b) close('repeat' in b.dataset ? 'repeat' : g.all.find((x) => x.id === Number(b.dataset.id))); }); });
+  if (picked === 'repeat') return repeatDialog(g);
+  if (picked) await open(picked);
+  return false;
+}
+
 async function programsScreen(_, current) {
   const [all, { terms }, { tasks }] = await Promise.all([api('GET', '/programs'), api('GET', '/terms'), api('GET', '/tasks'), loadPeople()]);
   if (!current()) return;
   const waiting = tasks.filter(isTaskDue), late = waiting.filter(isLate).length;
   const places = placePicker(all, () => go(), true), programs = all.filter(places.has), term = openTerm(terms);
-  const items = programs.filter((g) => stageOf(g) === 'running').map((g) => {
+  // A repeating program is one entry: its running one as a card, and one line that opens all its dates.
+  const shown = once(programs), repeating = shown.filter((g) => g.all), single = shown.filter((g) => !g.all);
+  const items = shown.filter((g) => stageOf(g) === 'running').map((g) => {
     const counts = Object.fromEntries(STATUS_ORDER.map((s) => [s, g.counts[s] || 0]));
-    return `<a class="program" href="#/program/${g.id}"><div><h2>${esc(g.name)}</h2>${inMalayalam(g)}<p class="muted">${[esc(placeLabel(g)), showDate(g.date)].filter(Boolean).join(' · ')}</p></div>${bar(counts)}
+    return `<a class="program" href="#/program/${g.id}"><div><h2>${esc(g.name)}</h2>${inMalayalam(g)}<p class="muted">${[esc(placeLabel(g)), showDate(g.date), g.repeats && repeatText(g.repeats)].filter(Boolean).join(' · ')}</p></div>${bar(counts)}
       <div class="breakdown">${STATUS_ORDER.filter((s) => counts[s]).map((s) => `<span class="k-${s}"><span class="dot"></span>${counts[s]} ${STATUS[s].toLowerCase()}</span>`).join('')}</div>
       <div class="figures">${STATUS_ORDER.map((s) => `<div class="stat k-${s}"><b>${counts[s]}</b><span><span class="dot"></span>${STATUS[s]}</span></div>`).join('')}</div>
       <p class="small muted">${g.assigned} of ${g.total} assigned to a caller</p></a>`;
   }).join('');
   // A program that is over needs less room: how it went, and what is still missing from its record.
-  const lines = (list) => list.map((g) => programLine(g)).join(''), isOld = (g) => term && !isOpen(g) && !countsIn(term, g), before = programs.filter(isOld);
-  const over = lines(programs.filter((g) => g.ended_at && !isOld(g)));
-  const ahead = programs.filter((g) => stageOf(g) === 'planned').sort(byDate).map((g) => programLine(g)).join('');
-  const dropped = programs.filter((g) => stageOf(g) === 'dropped' && !isOld(g)).sort(byDate).map((g) => programLine(g)).join('');
+  const lines = (list) => list.map((g) => programLine(g)).join(''), isOld = (g) => term && !isOpen(g) && !countsIn(term, g), before = single.filter(isOld);
+  const over = lines(single.filter((g) => g.ended_at && !isOld(g)));
+  const ahead = single.filter((g) => stageOf(g) === 'planned').sort(byDate).map((g) => programLine(g)).join('');
+  const dropped = single.filter((g) => stageOf(g) === 'dropped' && !isOld(g)).sort(byDate).map((g) => programLine(g)).join('');
+  // One with a card above is not listed again; its other dates are under Repeating in the program's own menu.
+  const again = repeating.filter((g) => stageOf(g) !== 'running').map(seriesLine).join('');
   frame('programs', `<div class="head"><h1>Programs</h1>${can.create() ? '<button class="btn primary" id="new">New program</button>' : ''}</div>${programsSwitch('programs')}${waiting.length ? `<a class="duebar" href="#/tasks"><span class="grow"><b>${manyTasks(waiting.length)} to follow up</b>${late ? ` · ${late} late` : ' today'}</span>${icon('next')}</a>` : ''}${term?.ended_on ? termCard(terms, all) : ''}${places.html}
-    ${items ? `<div class="programs">${items}</div>` : `<p class="empty">${over || ahead ? 'No program is running now.' : 'No programs yet.'}${can.create() ? ' Create one and everyone it is for is ready to be called.' : ''}</p>`}
+    ${items ? `<div class="programs">${items}</div>` : `<p class="empty">${over || ahead || again ? 'No program is running now.' : 'No programs yet.'}${can.create() ? ' Create one and everyone it is for is ready to be called.' : ''}</p>`}
+    ${again ? `<section class="group" id="again"><h2>Repeating</h2><div>${again}</div></section>` : ''}
     ${ahead ? `<section class="group"><h2>Planned</h2><div>${ahead}</div></section>` : ''}
     ${over ? `<section class="group"><h2>Ended</h2><div>${over}</div></section>` : ''}
     ${dropped ? `<section class="group"><h2>Not done</h2><div>${dropped}</div></section>` : ''}
     ${before.length ? `<div class="group" id="before"><button class="link muted">Show ${before.length} from before this term</button></div>` : ''}`);
   drawBars(app); places.wire();
+  if (again) $('#again').onclick = async (e) => { const b = e.target.closest('[data-series]'); if (b && await seriesSheet(repeating.find((g) => g.id === Number(b.dataset.series))) && current()) go(); };
   if (before.length) $('#before button').onclick = () => { $('#before').innerHTML = `<section><h2>Before this term</h2><div>${lines(before)}</div></section>`; };
   if ($('#new')) $('#new').onclick = async () => { const p = await programForm(); if (p) visitHash(`#/program/${p.id}`); };
 }
@@ -1027,7 +1069,7 @@ async function scheduleScreen(_, current) {
   if (!current()) return;
   const term = openTerm(terms), nextTask = (g) => { const t = tasks.filter((x) => x.program_id === g.id && !x.done_at).sort(byDue)[0]; return t ? `<small class="${isTaskDue(t) ? 'late' : ''}">Next: ${esc(t.title)}, ${dueWords(t).toLowerCase() === 'no day set' ? 'no day set' : dueWords(t)}</small>` : ''; };
   const plans = can.create(), today = isoDay(new Date()), places = placePicker(programs, () => draw(), true);
-  let { show = 'all', every = false } = recall('schedule') || {};
+  let { show = 'all', every = false } = recall('schedule') || {}, rows = [];
   frame('programs', `<div class="head"><h1>Programs</h1>${plans ? '<button class="btn primary" id="new">Plan program</button>' : ''}</div>${programsSwitch('schedule')}${termCard(terms, programs)}${places.html}
     <div class="chips" id="shown" role="group" aria-label="Show"></div><div id="ask"></div><div id="plan"></div>
     ${term ? '<button class="link" id="span"></button>' : ''}`);
@@ -1036,14 +1078,14 @@ async function scheduleScreen(_, current) {
   const draw = () => {
     remember('schedule', { show, every });
     const list = programs.filter((g) => places.has(g) && (!term || every || isOpen(g) || countsIn(term, g))).sort(byDate), ask = list.filter((g) => ['planned', 'running'].includes(stageOf(g)) && isOver(g) && edits(g));
-    const seen = list.filter((g) => isShown[show](g) && (show !== 'all' || !ask.includes(g)));
-    $('#shown').innerHTML = Object.entries(SHOWN).map(([k, label]) => `<button class="chip" data-show="${k}" aria-pressed="${k === show}">${label} <b>${list.filter(isShown[k]).length}</b></button>`).join('');
+    const seen = rows = once(list.filter((g) => isShown[show](g) && (show !== 'all' || !ask.includes(g))));
+    $('#shown').innerHTML = Object.entries(SHOWN).map(([k, label]) => `<button class="chip" data-show="${k}" aria-pressed="${k === show}">${label} <b>${once(list.filter(isShown[k])).length}</b></button>`).join('');
     // Ones whose day has passed are asked about first, with the answers right there.
     $('#ask').innerHTML = !ask.length || show !== 'all' ? '' : `<section class="ask"><h2>Did ${ask.length === 1 ? 'this' : 'these'} happen?</h2>${ask.map((g) => `<div data-id="${g.id}"><p><b>${esc(g.name)}</b><small>${[esc(placeLabel(g)), dates(g)].filter(Boolean).join(' · ')}</small></p><div class="outcomes">${OUTCOMES}</div></div>`).join('')}</section>`;
     $('#plan').innerHTML = seen.length || (ask.length && show === 'all') ? `<ol class="plan">${seen.map((g) => {
       const stage = stageOf(g), soon = g.date?.length === 10 && stage === 'planned' && Math.round((Date.parse(g.date) - Date.parse(today)) / 864e5);
       return `<li><button data-id="${g.id}" class="${stage}"><span class="slot">${dates(g)}${g.moves.length ? `<small>was ${firstDates(g)}</small>` : soon === 0 ? '<small>Today</small>' : soon === 1 ? '<small>Tomorrow</small>' : soon > 1 && soon < 15 ? `<small>in ${soon} days</small>` : ''}</span>
-        <span class="what"><span class="name">${esc(g.name)}</span>${placeLabel(g) ? `<small>${esc(placeLabel(g))}</small>` : ''}${stage === 'dropped' && g.drop_reason ? `<small>${esc(g.drop_reason)}</small>` : g.plan_note ? `<small>${esc(g.plan_note)}</small>` : ''}${nextTask(g)}</span>
+        <span class="what"><span class="name">${esc(g.name)}</span>${placeLabel(g) ? `<small>${esc(placeLabel(g))}</small>` : ''}${g.all ? `<small>${g.repeats ? repeatText(g.repeats) : 'No longer repeats'} · ${howMany(g.all)}</small>` : ''}${stage === 'dropped' && g.drop_reason ? `<small>${esc(g.drop_reason)}</small>` : g.plan_note ? `<small>${esc(g.plan_note)}</small>` : ''}${nextTask(g)}</span>
         <span class="state ${stage}${isOver(g) && stage !== 'ended' && stage !== 'dropped' ? ' ask' : ''}">${stage === 'ended' ? icon('check') : stage === 'dropped' ? icon('close') : ''}${outcome(g)}${g.moves.length ? '<small>Date changed</small>' : ''}</span></button></li>`;
     }).join('')}</ol>` : `<p class="empty">${show === 'all' ? `Nothing planned yet.${plans ? ' Add what you want to get done, with a date for each.' : ''}` : `Nothing under "${SHOWN[show]}".`}</p>`;
     if (term) $('#span').textContent = every ? 'Show only this term' : `Showing ${term.name}, and anything still open. Show everything`;
@@ -1061,8 +1103,10 @@ async function scheduleScreen(_, current) {
   $('#ask').onclick = async (e) => { const b = e.target.closest('[data-set]'); if (!b) return; const now = await setOutcome(programs.find((g) => g.id === Number(b.closest('[data-id]').dataset.id)), b.dataset.set); if (now) put(now); };
   $('#plan').onclick = async (e) => {
     const b = e.target.closest('[data-id]'); if (!b) return;
-    const g = programs.find((x) => x.id === Number(b.dataset.id)), now = await planSheet(g);
-    if (now !== g) put({ ...now, was: g.id });
+    const g = programs.find((x) => x.id === Number(b.dataset.id)), many = rows.find((x) => x.id === g.id && x.all);
+    const one = async (x) => { const now = await planSheet(x); if (now !== x) put({ ...now, was: x.id }); };
+    // A repeating program shows its dates first.
+    if (many) { if (await seriesSheet(many, one)) go(); } else await one(g);
   };
   if (plans) $('#new').onclick = async () => { const last = await programForm(null, { planned: true, added: put }); if (last && last.id) put(last); };
   draw();
@@ -1308,10 +1352,11 @@ async function repeatDialog(g) {
   const open = ['planned', 'running'].includes(stageOf(g));
   const todo = await dialog(`${dialogHead('Repeating', `${g.name} · ${repeatText(g.repeats)}`)}
     <p class="muted">Each time is a program of its own. The next ones are planned by themselves.</p>
-    <div class="menu">${open ? `<button data-do="drop"><span class="grow">This one did not happen</span><span class="muted">${esc(dates(g))}</span>${icon('next')}</button>` : ''}
+    <div class="menu"><button data-do="dates"><span class="grow">All dates</span>${icon('next')}</button>${open ? `<button data-do="drop"><span class="grow">This one did not happen</span><span class="muted">${esc(dates(g))}</span>${icon('next')}</button>` : ''}
       <button data-do="skip"><span class="grow">Skip the next ones</span>${icon('next')}</button>
       <button data-do="stop"><span class="grow">Stop repeating</span>${icon('next')}</button></div>`, (d, close) => { $$('[data-do]', d).forEach((b) => { b.onclick = () => close(b.dataset.do); }); });
   try {
+    if (todo === 'dates') return seriesSheet({ ...g, all: g.all || (await api('GET', '/programs')).filter((x) => x.series_id === g.series_id) }, undefined, false);
     if (todo === 'drop') return !!(await setOutcome(g, 'drop'));
     if (todo === 'skip') {
       const r = await dialog(`${dialogHead('Skip the next ones', g.name)}<form class="grid2"><label class="field wide">How many will not be held?<input name="count" type="number" inputmode="numeric" min="1" max="12" value="1" required></label>${REASON}
